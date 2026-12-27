@@ -1,0 +1,66 @@
+{
+  "audio": {
+    "input_device_id": null,
+    "output_device_id": null,
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "chunk_duration_ms": 100,
+    "recording_timeout_sec": 15.0,
+    "persist_raw_audio": false,
+    "max_recovery_attempts": 2,
+    "capture_backend": "auto"
+  },
+  "vad": {
+    "enabled": true,
+    "energy_threshold": 0.015,
+    "noise_floor_multiplier": 2.5,
+    "min_speech_ms": 250,
+    "silence_duration_ms": 1200,
+    "pre_speech_timeout_sec": 6.0,
+    "noise_calibration_ms": 300,
+    "noise_gate_enabled": true
+  },
+  "stt": {
+    "backend": "auto",
+    "model_id": "base",
+    "model_path": null,
+    "language": "en",
+    "cpu_threads": 4,
+    "compute_type": "int8",
+    "beam_size": 1,
+    "confidence_review_threshold": 0.65,
+    "unload_after_idle_sec": 300.0,
+    "allow_remote_fallback": false
+  },
+  "tts": {
+    "backend": "auto",
+    "voice_id": null,
+    "language": "en-IN",
+    "rate_wpm": 180,
+    "volume": 1.0,
+    "muted": false,
+    "interruptible": true,
+    "max_queue_size": 16,
+    "allow_remote_fallback": false
+  },
+  "orchestrator": {
+    "enabled": false,
+    "activation_mode": "push_to_talk",
+    "require_transcript_review": false,
+    "review_on_low_confidence": true,
+    "suspend_mic_during_tts": true,
+    "feedback_cooldown_ms": 250,
+    "session_id": "voice-session-local"
+  },
+  "desktop": {
+    "tray_enabled": true,
+    "hotkeys_enabled": true,
+    "push_to_talk_hotkey": "Cmd+Shift+Space",
+    "stop_hotkey": "Escape",
+    "notifications_enabled": true,
+    "allow_app_launch": true,
+    "shutdown_timeout_sec": 5.0,
+    "policy_tier": "R1",
+    "allowed_apps": {}
+  }
+}
