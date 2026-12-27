@@ -20,6 +20,7 @@ class RequestIntent(Enum):
     DELETE = auto()         # Delete/cancel operations
     STATUS = auto()         # Status/query operations
     UNKNOWN = auto()        # Ambiguous/sensitive - needs clarification
+    UNSUPPORTED = auto()    # Command not in registered scope
 
 
 # --- Enum: CommandResult ---

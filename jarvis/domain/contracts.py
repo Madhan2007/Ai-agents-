@@ -120,8 +120,8 @@ class Memory:
     def is_expired(self) -> bool:
         if self.expires_at is None:
             return False
-        from datetime import datetime as _dt
-        return _dt.now(_dt.timezone.utc) > _dt.fromisoformat(str(self.expires_at))
+        from datetime import datetime as _dt, timezone as _tz
+        return _dt.now(_tz.utc) > _dt.fromisoformat(str(self.expires_at))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -157,7 +157,15 @@ class QuotaReservation:
     reserved: float = 0.0
 
     def reserve(self, amount: float) -> tuple[bool, str]:
-        """Attempt to reserve quota. Returns (ok, message)."""
+        """Attempt to reserve quota. Returns (ok, message).
+        
+        Rejects negative, NaN, or infinite amount values.
+        """
+        import math
+        if not math.isfinite(amount):
+            return False, f"Invalid quota value: {amount} (must be finite)"
+        if amount < 0:
+            return False, f"Negative quota not allowed: {amount}"
         if self.reserved + amount > self.ceiling:
             return False, f"Ceiling exceeded: {self.reserved + amount:.2f} > {self.ceiling:.2f}"
         self.reserved += amount

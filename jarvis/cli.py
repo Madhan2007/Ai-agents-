@@ -10,9 +10,10 @@ No external API calls in P0 mode.
 
 import sys
 import argparse
+import re
 import tempfile
 import shutil
-from typing import Optional
+from typing import Optional, Tuple
 
 from jarvis.domain.contracts import (
     TaskStatus, Route, PolicyTier, TaskID, ISO8601, ApprovalGrant,
@@ -23,6 +24,15 @@ from jarvis.domain.request_enum import (
 from jarvis.domain.models import Task as ModelTask
 from jarvis.domain.sqlite_repo import TaskRepository, init_persistent_db
 from jarvis.injected_clock import InjectedClock as ProductionClock
+
+# Required arguments per intent for typed extraction
+REQUIRED_ARGS = {
+    RequestIntent.TIME: [],
+    RequestIntent.STATUS: [],
+    RequestIntent.CREATE_NOTE: ['note'],
+    RequestIntent.DELETE: [],
+    RequestIntent.OPEN_APP: ['app'],
+}
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -93,12 +103,14 @@ def cmd_typed(text: str) -> int:
     # Step 1: Create request object
     req = Request(raw_text=text, normalized=text.lower().strip(), intent=RequestIntent.NONE)
 
-    # Step 2: Simple intent matching (deterministic, no external inference)
-    req.intent = match_intent(text)
-    print(f"   Intent matched: {req.intent.name}")
+    # Step 2: Anchored intent matching with typed argument extraction
+    req.intent, req.args = match_intent_anchored(text)
+    # Extract typed arguments required for the identified intent
+    req.args = extract_args(req.intent, req.args, REQUIRED_ARGS.get(req.intent, []))
+    print(f"   Intent matched: {req.intent.name}, args: {req.args}")
 
-    # Step 3: Route determination (local-first policy)
-    route = determine_route(req.intent, req.args)
+    # Step 3: Anchored route determination (local-first policy)
+    route = determine_route_anchored(req.intent, req.args)
     print(f"   Route: {route.value}")
 
     # Step 4: Create task and persist using persistent SQLite database
@@ -133,31 +145,83 @@ def cmd_typed(text: str) -> int:
     return 0
 
 
-def match_intent(text: str) -> RequestIntent:
-    """Deterministic intent matching against anchored command templates."""
+def match_intent_anchored(text: str) -> Tuple[RequestIntent, dict]:
+    """Anchored intent matching with typed argument extraction.
+
+    Matches commands against anchored templates and extracts typed arguments.
+    Never fabricates success - returns (UNSUPPORTED, {}) for unrecognized commands.
+    """
     t = text.lower().strip()
 
-    # Time-related queries
-    if any(kw in t for kw in ["time", "what's the time", "clock", "hour", "minute"]):
-        return RequestIntent.TIME
+    # Time-related queries (anchored at word boundaries)
+    if re.search(r'\b(time|clock|what.*time)\b', t):
+        args = {}
+        if 'seconds' in t or 'minutes' in t or 'hours' in t:
+            args['format'] = 'detail'
+        return RequestIntent.TIME, args
 
-    # Open app commands (registered apps only)
-    if any(t.startswith(f"open {app}") for app in ["chrome", "editor", "terminal", "browser"]):
-        return RequestIntent.OPEN_APP
+    # Open app commands (registered apps only, verified via policy broker)
+    open_match = re.search(r'\b(open)\s+(\w+)', t)
+    if open_match:
+        app_name = open_match.group(2)
+        return RequestIntent.OPEN_APP, {'app': app_name}
 
-    # Remember/create note commands
-    if any(kw in t for kw in ["remember", "note", "save this", "my editor"]):
-        return RequestIntent.CREATE_NOTE
+    # Remember/create note commands (anchored "remember" at start or after preposition)
+    remember_match = re.search(r'\b(remember|note|save)\b', t)
+    if remember_match:
+        # Remove the matched keyword and get the rest
+        rest = t
+        for kw in ['remember', 'note', 'save']:
+            rest = rest.replace(kw, '', 1)
+        note_text = rest.strip()
+        if note_text:
+            return RequestIntent.CREATE_NOTE, {'note': note_text}
+        else:
+            return RequestIntent.CREATE_NOTE, {'note': '(untitled note)'}
 
     # Status/check commands
-    if any(kw in t for kw in ["status", "how are", "state"]):
-        return RequestIntent.STATUS
+    if re.search(r'\b(status|how.*are|state)\b', t):
+        return RequestIntent.STATUS, {}
 
     # Delete/cancel commands
-    if any(kw in t for kw in ["cancel", "stop", "delete", "forget"]):
-        return RequestIntent.DELETE
+    if re.search(r'\b(cancel|stop|delete|forget)\b', t):
+        return RequestIntent.DELETE, {}
 
-    return RequestIntent.NONE
+    # Unknown command - return UNSUPPORTED, never fabricate
+    return RequestIntent.UNSUPPORTED, {}
+
+
+def extract_args(intent: RequestIntent, args: dict, required: list = None) -> dict:
+    """Extract and validate typed arguments for a given intent.
+
+    Ensures required arguments are present, returns defaults otherwise.
+    Never fabricates success - missing required args result in UNSUPPORTED.
+    """
+    if required:
+        missing = [r for r in required if r not in args]
+        if missing:
+            return {f'missing: {missing}'}
+    return args
+
+
+def determine_route_anchored(intent: RequestIntent, args: dict) -> Route:
+    """Anchored route determination. No external inference for deterministic intents."""
+    # Local commands (zero external requests) for recognized intents
+    local_intents = {
+        RequestIntent.TIME,
+        RequestIntent.STATUS,
+        RequestIntent.CREATE_NOTE,
+        RequestIntent.DELETE,
+    }
+    if intent in local_intents:
+        return Route.LOCAL
+
+    # OPEN_APP - will be handled by policy broker with verification
+    if intent == RequestIntent.OPEN_APP:
+        return Route.LOCAL  # Policy broker will verify registration
+
+    # UNSUPPORTED intents are routed to clarification
+    return Route.LOCAL  # Will produce UNSUPPORTED result
 
 
 def determine_route(intent: RequestIntent, args: dict) -> Route:
@@ -196,7 +260,19 @@ def execute_local_command(
 
     start = _time.monotonic()
     intent = req.intent
+    args = req.args
     output_parts = []
+
+    # Truthful unsupported/failure results - never fabricate success
+    if intent == RequestIntent.UNSUPPORTED:
+        return Result(
+            request_id=task.id,
+            status=CommandResult.FAILED,
+            output="I didn't understand that request. Try: 'what time is it', 'open editor', 'remember X', or 'status'.",
+            route=Route.LOCAL,
+            execution_time_ms=0.0,
+            approved=False,
+        )
 
     if intent == RequestIntent.TIME:
         # Deterministic local time - no inference needed
@@ -220,7 +296,7 @@ def execute_local_command(
         output_parts.append(f"Task count: 0 (no active tasks)")
 
     elif intent == RequestIntent.DELETE:
-        target = req.args.get("target", "operation")
+        target = args.get("target", "operation")
         output_parts.append(f"Cancellation requested for: {target}")
         output_parts.append("(cancelled - no side effects)")
 

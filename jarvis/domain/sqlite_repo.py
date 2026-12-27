@@ -145,10 +145,14 @@ class TaskRepository(SQLiteRepo):
             updated_at=ISO8601(row[11]),
         )
 
-    def list_by_session(self, session_id: str) -> List[Task]:
-        """List all tasks for a session, newest first."""
-        sql = "SELECT id, session_id, request_ref, source, status, route, priority, deadline, outcome, version, created_at, updated_at FROM tasks WHERE session_id = ? ORDER BY created_at DESC"
-        rows = self._fetchall(sql, (session_id,))
+    def list_by_session(self, session_id: Optional[str] = None) -> List[Task]:
+        """List all tasks, optionally filtered by session ID, newest first."""
+        if session_id:
+            sql = "SELECT id, session_id, request_ref, source, status, route, priority, deadline, outcome, version, created_at, updated_at FROM tasks WHERE session_id = ? ORDER BY created_at DESC"
+            rows = self._fetchall(sql, (session_id,))
+        else:
+            sql = "SELECT id, session_id, request_ref, source, status, route, priority, deadline, outcome, version, created_at, updated_at FROM tasks ORDER BY created_at DESC"
+            rows = self._fetchall(sql)
         tasks = []
         for row in rows:
             tasks.append(Task(
