@@ -377,7 +377,7 @@ class JARVISOrchestratorG4:
                 "approved": result.get("approved", False),
                 "terminal": result.get("terminal", True),
                 "requires_approval": self._approval_broker.needs_approval(
-                    {"time.read", "status.read", "note.create", "app.open"}.get(req.intent, ""),
+                    req.intent in {"time.read", "status.read", "note.create", "app.open"},
                     tier=self.policy_tier,
                 ),
                 "used_auxiliary": result.get("used_auxiliary", False),
