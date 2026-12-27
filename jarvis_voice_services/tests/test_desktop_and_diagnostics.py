@@ -161,6 +161,30 @@ class TestDesktopAndDiagnostics(unittest.TestCase):
         self.assertIn("camera", data["excluded_inputs"])
         self.assertIn("tanglish", svc.get_language_settings_summary()["readiness"])
 
+    def test_diagnostics_prefers_physical_device_for_permission_probe(self) -> None:
+        captured: dict = {}
+        fake_devs = [
+            AudioDevice("avfoundation:0", "Microsoft Teams Audio", "input", is_default=False, is_virtual=True),
+            AudioDevice("avfoundation:1", "External Microphone", "input", is_default=True, is_virtual=False),
+        ]
+
+        def fake_perm(*, probe_backend=False, device_id=None):
+            captured["probe_backend"] = probe_backend
+            captured["device_id"] = device_id
+            return PermissionStatus(permission="microphone", state=PermissionState.GRANTED, platform="macOS")
+
+        svc = DiagnosticsService(
+            VoiceDesktopConfig(),
+            device_manager=AudioDeviceManager(device_provider=lambda: fake_devs),
+            stt_provider=FakeSTTProvider(),
+            tts_provider=FakeTTSProvider(),
+            permission_checker=fake_perm,
+        )
+        snap = svc.collect_snapshot(probe_microphone=True)
+        self.assertTrue(captured["probe_backend"])
+        self.assertEqual(captured["device_id"], "avfoundation:1")
+        self.assertEqual(snap.voice_availability.permission_state, PermissionState.GRANTED)
+
 
 if __name__ == "__main__":
     unittest.main()

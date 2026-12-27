@@ -57,10 +57,20 @@ def check_microphone_permission(
                 remediation=remediation,
             )
 
-        # Opt-in brief probe (0.1s) discarded in memory, never persisted.
+        # Opt-in brief probe (0.2s) discarded in memory, never persisted.
+        # Resolve the physical default AVFoundation device when device_id is unset
+        # so virtual loopback devices (e.g. Microsoft Teams Audio at :0) do not hang.
         av_index = "0"
         if device_id and device_id.startswith("avfoundation:"):
             av_index = device_id.split(":", 1)[1]
+        elif device_id is None:
+            try:
+                from .devices import AudioDeviceManager
+                resolved, _ = AudioDeviceManager().resolve_input(None)
+                if resolved and resolved.device_id.startswith("avfoundation:"):
+                    av_index = resolved.device_id.split(":", 1)[1]
+            except Exception:
+                pass
         try:
             proc = subprocess.run(
                 [

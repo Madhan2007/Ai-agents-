@@ -69,15 +69,14 @@ class DiagnosticsService:
         devices = self.device_manager.list_devices(refresh=True)
         inputs = tuple(d for d in devices if d.kind in ("input", "duplex"))
         outputs = tuple(d for d in devices if d.kind in ("output", "duplex"))
+        default_in, _ = self.device_manager.resolve_input(self.config.audio.input_device_id)
+        default_out, _ = self.device_manager.resolve_output(self.config.audio.output_device_id)
         permission = self._permission_checker(
             probe_backend=probe_microphone,
-            device_id=self.config.audio.input_device_id,
+            device_id=self.config.audio.input_device_id or (default_in.device_id if default_in else None),
         )
         models = tuple(get_model_setup_statuses(self.config.stt))
         voices = tuple(self.tts_provider.list_voices()) if self.tts_provider else ()
-
-        default_in, _ = self.device_manager.resolve_input(self.config.audio.input_device_id)
-        default_out, _ = self.device_manager.resolve_output(self.config.audio.output_device_id)
 
         any_model_installed = any(m.installed for m in models)
         stt_runtime_present = bool(self.stt_provider.is_available()) if self.stt_provider else False
