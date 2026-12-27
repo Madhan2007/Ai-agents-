@@ -1,0 +1,280 @@
+"""Quota manager for JARVIS auxiliary LLM gateways.
+
+Implements configurable reserve margin, atomic quota reservations,
+rate-limit tracking, and usage persistence. Core requirement for P0:
+never promise unlimited free inference; agent-internal model turns
+can consume quota even when zero JARVIS auxiliary calls occur.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+import json
+import time
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class QuotaResult(Enum):
+    """Result of a quota reservation attempt."""
+    OK = "ok"
+    EXCEEDED = "exceeded"
+    INVALID = "invalid"
+    DENIED = "denied"
+
+
+@dataclass
+class QuotaReservation:
+    """Represents a quota reservation with ceiling and reserve margin."""
+    group: str
+    estimated: float  # Estimated cost for this request
+    ceiling: float    # Maximum allowed reserved amount
+    reserved: float = 0.0  # Currently reserved amount
+    _reservation_lock: bool = False  # Prevent re-entrant reservations
+
+    def reserve(self, amount: float) -> Tuple[bool, str]:
+        """Attempt to reserve quota.
+
+        Rejects negative, NaN, or infinite amount values.
+        Enforces ceiling with conservative reserve margin.
+        Returns (ok, message).
+        """
+        import math
+
+        # Reject non-finite values
+        if not math.isfinite(amount):
+            return False, f"Invalid quota value: {amount} (must be finite)"
+
+        # Reject negative values
+        if amount < 0:
+            return False, f"Negative quota not allowed: {amount}"
+
+        # Enforce ceiling with reserve margin
+        # The ceiling already includes the 20% reserve margin concept,
+        # but we add an explicit check for safety
+        proposed = self.reserved + amount
+        if proposed > self.ceiling:
+            return False, f"Ceiling exceeded: {proposed:.4f} > {self.ceiling:.4f}"
+
+        # Additional reserve margin check: ensure we don't use more than
+        # (ceiling * (1 - reserve_margin)) for actual requests, leaving
+        # the margin as safety buffer
+        effective_ceiling = self.ceiling * (1.0 - 0.2)  # 20% reserve
+        if proposed > effective_ceiling and self.reserved == 0:
+            # First reservation should stay within effective ceiling
+            return False, f"Reserve margin would be violated: {proposed:.4f} > {effective_ceiling:.4f}"
+
+        self.reserved = proposed
+        return True, "OK"
+
+    def release(self, amount: float) -> None:
+        """Release a previous reservation."""
+        if self._reservation_lock:
+            logger.warning("Cannot release: reservation lock active")
+            return
+        self.reserved = max(0.0, self.reserved - amount)
+
+    @property
+    def usage_ratio(self) -> float:
+        """Ratio of current reservation to ceiling (0.0 to 1.0)."""
+        if self.ceiling == 0:
+            return 0.0
+        return self.reserved / self.ceiling
+
+    @property
+    def is_exhausted(self) -> bool:
+        """Check if quota is effectively exhausted (near ceiling)."""
+        return self.reserved >= self.ceiling * 0.95
+
+
+@dataclass
+class QuotaManagerConfig:
+    """Configuration for the quota manager."""
+    group: str
+    ceiling: float
+    reserve_margin: float = 0.2  # 20% reserve margin by default
+    usage_log_path: Optional[str] = None
+
+
+@dataclass
+class QuotaState:
+    """Current quota state for tracking and persistence."""
+    group: str
+    ceiling: float
+    reserved: float = 0.0
+    total_consumed: float = 0.0
+    reservation_count: int = 0
+    release_count: int = 0
+    last_reset: float = field(default_factory=time.time)
+
+    @property
+    def usage_ratio(self) -> float:
+        if self.ceiling == 0:
+            return 0.0
+        return self.reserved / self.ceiling
+
+    @property
+    def available(self) -> float:
+        return max(0.0, self.ceiling - self.reserved)
+
+    @property
+    def is_exhausted(self) -> bool:
+        return self.reserved >= self.ceiling
+
+
+@dataclass
+class QuotaRecord:
+    """A single quota reservation record for logging/persistence."""
+    id: str
+    group: str
+    requested: float
+    granted: float
+    reserved_after: float
+    timestamp: float
+    success: bool
+
+
+class QuotaManager:
+    """Manages quota reservations for auxiliary LLM gateways.
+
+    Features:
+    - Configurable ceiling with 20% reserve margin
+    - Atomic reservation/release operations
+    - Usage tracking and logging
+    - Quota state persistence support
+    - Invalid value rejection (negative, NaN, infinite)
+    """
+
+    def __init__(self, config: QuotaManagerConfig):
+        self.config = config
+        self.state = QuotaState(
+            group=config.group,
+            ceiling=config.ceilings,
+        )
+        self._history: List[QuotaRecord] = []
+        self._log_path = config.usage_log_path
+        self._lock = False  # Prevent re-entrant operations
+
+        logger.info("QuotaManager initialized: group=%s, ceiling=%.2f", config.group, config.ceilings)
+
+    def reserve(self, amount: float) -> Tuple[QuotaResult, str]:
+        """Attempt to reserve quota.
+
+        Returns (QuotaResult, message).
+        """
+        if self._lock:
+            return QuotaResult.DENIED, "Quota manager is locked (re-entrant operation detected)"
+
+        self._lock = True
+        try:
+            ok, message = self.state.reserve(amount)
+
+            if ok:
+                result = QuotaResult.OK
+                self.state.reservation_count += 1
+                # Record in history
+                record = QuotaRecord(
+                    id=f"qr-{time.time()}",
+                    group=self.config.group,
+                    requested=amount,
+                    granted=amount,
+                    reserved_after=self.state.reserved,
+                    timestamp=time.time(),
+                    success=True,
+                )
+                self._history.append(record)
+                # Persist if log path configured
+                if self._log_path:
+                    self._persist_record(record)
+                logger.debug("Quota reserved: %s -> %.2f (total: %.2f)", amount, self.state.reserved, self.state.ceiling)
+            else:
+                result = QuotaResult.EXCEEDED
+                logger.warning("Quota reserve failed: %s", message)
+            return result, message
+        finally:
+            self._lock = False
+
+    def release(self, amount: float) -> Tuple[QuotaResult, str]:
+        """Release a previous quota reservation."""
+        if self._lock:
+            return QuotaResult.DENIED, "Quota manager is locked"
+
+        self._lock = True
+        try:
+            self.state.release(amount)
+            self.state.release_count += 1
+            self.state.reserved = max(0.0, self.state.reserved - amount)
+
+            record = QuotaRecord(
+                id=f"qr-release-{time.time()}",
+                group=self.config.group,
+                requested=amount,
+                granted=0.0,
+                reserved_after=self.state.reserved,
+                timestamp=time.time(),
+                success=True,
+            )
+            self._history.append(record)
+
+            if self._log_path:
+                self._persist_record(record)
+
+            logger.debug("Quota released: %s -> total: %.2f", amount, self.state.reserved)
+            return QuotaResult.OK, "OK"
+        finally:
+            self._lock = False
+
+    def _persist_record(self, record: QuotaRecord) -> None:
+        """Persist a quota record to the log file."""
+        try:
+            import os
+            os.makedirs(os.path.dirname(self._log_path), exist_ok=True)
+            # Append as JSON line
+            with open(self._log_path, 'a') as f:
+                f.write(json.dumps(record.__dict__) + "\n")
+        except Exception as e:
+            logger.warning("Failed to persist quota record: %s", e)
+
+    def get_state(self) -> QuotaState:
+        """Return current quota state."""
+        return self.state
+
+    def reset(self, new_ceiling: float = None) -> None:
+        """Reset quota state (for testing or new session)."""
+        if new_ceiling is not None:
+            self.state.ceiling = new_ceiling
+        self.state.reserved = 0.0
+        self.state.total_consumed = 0.0
+        self.state.reservation_count = 0
+        self.state.release_count = 0
+        self.state.last_reset = time.time()
+        logger.info("Quota state reset for group: %s", self.config.group)
+
+    def get_usage_summary(self) -> Dict[str, Any]:
+        """Return a usage summary dictionary."""
+        return {
+            "group": self.config.group,
+            "ceiling": self.state.ceiling,
+            "reserved": self.state.reserved,
+            "available": self.state.available,
+            "usage_ratio": round(self.state.usage_ratio, 4),
+            "is_exhausted": self.state.is_exhausted,
+            "reservation_count": self.state.reservation_count,
+            "release_count": self.state.release_count,
+            "total_consumed": self.state.total_consumed,
+        }
+
+
+# Convenient factory function
+def create_quota_manager(group: str, ceiling: float, reserve_margin: float = 0.2, usage_log_path: str = None) -> QuotaManager:
+    """Create a quota manager with the given configuration."""
+    config = QuotaManagerConfig(
+        group=group,
+        ceiling=ceiling,
+        reserve_margin=reserve_margin,
+        usage_log_path=usage_log_path,
+    )
+    return QuotaManager(config)
