@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis"
+version = "0.1.0"
+description = "JARVIS — Personal AI Assistant"
+requires-python = ">=3.10"
+license = "MIT"
+
+[project.scripts]
+jarvis = "jarvis.cli:main"
+
+[dependencies]
+# Core only - no external SDKs or API clients for P0
+# Additional deps added per roadmap gate
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["jarvis*"]
