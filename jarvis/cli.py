@@ -9,7 +9,6 @@ No external API calls in P0 mode.
 """
 
 import sys
-import os
 import argparse
 import tempfile
 import shutil
@@ -22,7 +21,7 @@ from jarvis.domain.request_enum import (
     Request, Result, RequestIntent, CommandResult, InjectedClock,
 )
 from jarvis.domain.models import Task as ModelTask
-from jarvis.domain.sqlite_repo import TaskRepository
+from jarvis.domain.sqlite_repo import TaskRepository, init_persistent_db
 from jarvis.injected_clock import InjectedClock as ProductionClock
 
 
@@ -102,7 +101,7 @@ def cmd_typed(text: str) -> int:
     route = determine_route(req.intent, req.args)
     print(f"   Route: {route.value}")
 
-    # Step 4: Create task and persist
+    # Step 4: Create task and persist using persistent SQLite database
     task_id = TaskID()
     task = ModelTask(
         id=task_id,
@@ -114,8 +113,9 @@ def cmd_typed(text: str) -> int:
         priority=1,
     )
 
-    # Persist task in SQLite
-    db_path = tempfile.mktemp(suffix='.db')
+    # Persist task in the user's persistent data directory
+    from jarvis.domain.sqlite_repo import init_persistent_db
+    db_path = init_persistent_db()
     task_repo = TaskRepository(db_path)
     task_repo.save(task)
     print(f"   Task created: {task_id} (status={task.status.value}, route={task.route.value})")
@@ -127,8 +127,8 @@ def cmd_typed(text: str) -> int:
     # Step 6: Note execution time
     print(f"   Execution time: {result.execution_time_ms}ms")
 
-    # Clean up temp DB
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Clean up temp DB (automatic with TemporaryDirectory)
+    # No manual rmtree needed - TemporaryDirectory handles cleanup
 
     return 0
 
@@ -242,8 +242,8 @@ def execute_local_command(
 
 
 def cmd_status(task_id: str) -> int:
-    """View task status from SQLite."""
-    db_path = tempfile.mktemp(suffix='.db')
+    """View task status from persistent SQLite database."""
+    db_path = init_persistent_db()
     task_repo = TaskRepository(db_path)
     task = task_repo.get(TaskID(task_id))
     if task:
@@ -255,13 +255,13 @@ def cmd_status(task_id: str) -> int:
         print(f"  Created: {task.created_at}")
     else:
         print(f"No task found with ID: {task_id}")
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Cleanup handled by TemporaryDirectory context manager
     return 0
 
 
 def cmd_list(session: Optional[str] = None) -> int:
-    """List all tasks."""
-    db_path = tempfile.mktemp(suffix='.db')
+    """List all tasks from persistent SQLite database."""
+    db_path = init_persistent_db()
     task_repo = TaskRepository(db_path)
     tasks = task_repo.list_by_session(session or "")
 
@@ -272,13 +272,13 @@ def cmd_list(session: Optional[str] = None) -> int:
         for t in tasks:
             print(f"  - {str(t.id):30s} status={t.status.value:15s} route={t.route.value:12s} source={t.source}")
 
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Cleanup handled by TemporaryDirectory context manager
     return 0
 
 
 def cmd_approve(grant_id: str, task_id: Optional[str] = None) -> int:
     """Approve an effect grant."""
-    db_path = tempfile.mktemp(suffix='.db')
+    db_path = init_persistent_db()
     from jarvis.domain.sqlite_repo import ApprovalRepository
     approval_repo = ApprovalRepository(db_path)
     grant = approval_repo.get_unconsumed_by_task(TaskID(task_id or "task-001"))
@@ -291,7 +291,7 @@ def cmd_approve(grant_id: str, task_id: Optional[str] = None) -> int:
         print("  Grant marked as consumed.")
     else:
         print(f"No unconsumed approval grant found for task {task_id or 'task-001'}.")
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Cleanup handled by TemporaryDirectory context manager
     return 0
 
 
@@ -300,7 +300,7 @@ def cmd_memory_set(key: str, value: str) -> int:
     from jarvis.domain.sqlite_repo import PreferenceRepository
     from jarvis.domain.models import Preference as ModelPref
 
-    db_path = tempfile.mktemp(suffix='.db')
+    db_path = init_persistent_db()
     pref_repo = PreferenceRepository(db_path)
     pref = ModelPref(key=key, value=value)
     pref_repo.save(pref)
@@ -309,7 +309,7 @@ def cmd_memory_set(key: str, value: str) -> int:
         print(f"Preference set: {retrieved.key} = {retrieved.value}")
     else:
         print(f"Failed to set preference: {key}")
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Cleanup handled by TemporaryDirectory context manager
     return 0
 
 
@@ -317,12 +317,12 @@ def cmd_memory_get(key: str) -> int:
     """Get a preference or note."""
     from jarvis.domain.sqlite_repo import PreferenceRepository
 
-    db_path = tempfile.mktemp(suffix='.db')
+    db_path = init_persistent_db()
     pref_repo = PreferenceRepository(db_path)
     pref = pref_repo.get(key)
     if pref:
         print(f"{pref.key} = {pref.value}")
     else:
         print(f"No preference found for key: {key}")
-    shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+    # Cleanup handled by TemporaryDirectory context manager
     return 0

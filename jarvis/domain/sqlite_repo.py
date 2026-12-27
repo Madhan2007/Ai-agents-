@@ -371,3 +371,26 @@ class ApprovalRepository(SQLiteRepo):
         now = ISO8601.now()
         self._execute(sql, (str(now), str(grant_id)))
         self._commit()
+
+def init_persistent_db() -> str:
+    """Initialize the persistent JARVIS SQLite database in the user's data directory.
+
+    Uses the user's local data directory (OS-appropriate) for the database file,
+    ensuring persistence across CLI invocations and process restarts.
+
+    Returns:
+        str: Path to the persistent SQLite database file.
+    """
+    import os
+    from pathlib import Path
+
+    # Use OS-appropriate user data directory
+    # For cross-platform compatibility, we user the user's home directory
+    data_dir = Path.home() / ".jarvis"
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    db_path = str(data_dir / "jarvis_state.db")
+
+    # Ensure directory exists and return the persistent path
+    # The database file will persist across invocations
+    return db_path
