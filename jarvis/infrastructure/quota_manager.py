@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Optional, Tuple
 import json
+import math
 import time
 import logging
 
@@ -35,59 +36,39 @@ class QuotaReservation:
     reserved: float = 0.0  # Currently reserved amount
     _reservation_lock: bool = False  # Prevent re-entrant reservations
 
-    def reserve(self, amount: float) -> Tuple[bool, str]:
+    def reserve(self, amount: float) -> Tuple[QuotaResult, str]:
         """Attempt to reserve quota.
 
+        Returns (QuotaResult, message).
+
         Rejects negative, NaN, or infinite amount values.
-        Enforces ceiling with conservative reserve margin.
-        Returns (ok, message).
+        Enforces ceiling with conservative reserve margin (20%).
+        Returns (QuotaResult.OK, "OK") on success.
+        Returns (QuotaResult.EXCEEDED, message) on failure.
         """
         import math
 
+        if self._lock:
+            return QuotaResult.DENIED, "Quota manager is locked"
+
         # Reject non-finite values
         if not math.isfinite(amount):
-            return False, f"Invalid quota value: {amount} (must be finite)"
+            return QuotaResult.INVALID, f"Invalid quota value: {amount} (must be finite)"
 
         # Reject negative values
         if amount < 0:
-            return False, f"Negative quota not allowed: {amount}"
+            return QuotaResult.INVALID, f"Negative quota not allowed: {amount}"
 
         # Enforce ceiling with reserve margin
-        # The ceiling already includes the 20% reserve margin concept,
-        # but we add an explicit check for safety
+        # 20% reserve margin: only use 80% of ceiling for actual reservations
+        effective_ceiling = self.ceiling * 0.8
         proposed = self.reserved + amount
-        if proposed > self.ceiling:
-            return False, f"Ceiling exceeded: {proposed:.4f} > {self.ceiling:.4f}"
 
-        # Additional reserve margin check: ensure we don't use more than
-        # (ceiling * (1 - reserve_margin)) for actual requests, leaving
-        # the margin as safety buffer
-        effective_ceiling = self.ceiling * (1.0 - 0.2)  # 20% reserve
-        if proposed > effective_ceiling and self.reserved == 0:
-            # First reservation should stay within effective ceiling
-            return False, f"Reserve margin would be violated: {proposed:.4f} > {effective_ceiling:.4f}"
+        if proposed > effective_ceiling:
+            return QuotaResult.EXCEEDED, f"Ceiling exceeded with reserve margin: {proposed:.4f} > {effective_ceiling:.4f}"
 
         self.reserved = proposed
-        return True, "OK"
-
-    def release(self, amount: float) -> None:
-        """Release a previous reservation."""
-        if self._reservation_lock:
-            logger.warning("Cannot release: reservation lock active")
-            return
-        self.reserved = max(0.0, self.reserved - amount)
-
-    @property
-    def usage_ratio(self) -> float:
-        """Ratio of current reservation to ceiling (0.0 to 1.0)."""
-        if self.ceiling == 0:
-            return 0.0
-        return self.reserved / self.ceiling
-
-    @property
-    def is_exhausted(self) -> bool:
-        """Check if quota is effectively exhausted (near ceiling)."""
-        return self.reserved >= self.ceiling * 0.95
+        return QuotaResult.OK, "OK"
 
 
 @dataclass
@@ -164,38 +145,46 @@ class QuotaManager:
         """Attempt to reserve quota.
 
         Returns (QuotaResult, message).
+
+        Rejects negative, NaN, or infinite amount values.
+        Enforces ceiling with conservative reserve margin (20%).
+        Returns (QuotaResult.OK, "OK") on success.
+        Returns (QuotaResult.EXCEEDED, message) on failure.
         """
         if self._lock:
-            return QuotaResult.DENIED, "Quota manager is locked (re-entrant operation detected)"
+            return QuotaResult.DENIED, "Quota manager is locked"
 
-        self._lock = True
-        try:
-            ok, message = self.state.reserve(amount)
+        # Reject non-finite values
+        if not math.isfinite(amount):
+            return QuotaResult.INVALID, f"Invalid quota value: {amount} (must be finite)"
 
-            if ok:
-                result = QuotaResult.OK
-                self.state.reservation_count += 1
-                # Record in history
-                record = QuotaRecord(
-                    id=f"qr-{time.time()}",
-                    group=self.config.group,
-                    requested=amount,
-                    granted=amount,
-                    reserved_after=self.state.reserved,
-                    timestamp=time.time(),
-                    success=True,
-                )
-                self._history.append(record)
-                # Persist if log path configured
-                if self._log_path:
-                    self._persist_record(record)
-                logger.debug("Quota reserved: %s -> %.2f (total: %.2f)", amount, self.state.reserved, self.state.ceiling)
-            else:
-                result = QuotaResult.EXCEEDED
-                logger.warning("Quota reserve failed: %s", message)
-            return result, message
-        finally:
-            self._lock = False
+        # Reject negative values
+        if amount < 0:
+            return QuotaResult.INVALID, f"Negative quota not allowed: {amount}"
+
+        # Enforce ceiling with reserve margin
+        # 20% reserve margin: only use 80% of ceiling for actual reservations
+        effective_ceiling = self.state.ceiling * 0.8
+        proposed = self.state.reserved + amount
+
+        if proposed > effective_ceiling:
+            return QuotaResult.EXCEEDED, f"Ceiling exceeded with reserve margin: {proposed:.4f} > {effective_ceiling:.4f}"
+
+        self.state.reserved = proposed
+        self.state.reservation_count += 1
+
+        # Record in history
+        record = QuotaRecord(
+            id=f"qr-{time.time()}",
+            group=self.config.group,
+            requested=amount,
+            granted=amount,
+            reserved_after=self.state.reserved,
+            timestamp=time.time(),
+            success=True,
+        )
+        self._history.append(record)
+        return QuotaResult.OK, "OK"
 
     def release(self, amount: float) -> Tuple[QuotaResult, str]:
         """Release a previous quota reservation."""

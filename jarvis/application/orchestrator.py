@@ -255,7 +255,8 @@ class JARVISOrchestratorG4:
         self.status = OrchestratorStatus()
         self.policy_tier: PolicyTier = PolicyTier.R0  # Start at read-only (P0 default)
         self._approval_broker = _get_g4_approval_manager()
-        self._local_engine = LocalDeterministicEngine()
+        # Deterministic local engine for local-first commands
+        self._local_engine = None  # Will be initialized lazily
         self._auxiliary_gateway = create_default_gateway()
         self._g4_tool_executor = _get_g4_tool_executor()
         self._opencode_adapter: Optional[OpenCodeAdapter] = None

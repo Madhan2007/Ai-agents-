@@ -105,7 +105,9 @@ def test_persistence():
     """Test G2: Persistent SQLite state."""
     global pass_count, fail_count
     
-    db_path = tempfile.mktemp(suffix='.db')
+    import tempfile
+    db_path = tempfile.mkdtemp(suffix='.jarvis')
+    db_path = os.path.join(db_path, 'jarvis_state.db')
     try:
         tr = TaskRepository(db_path)
         # Save a task and retrieve its ID
@@ -127,7 +129,10 @@ def test_persistence():
         all_tasks = tr.list_by_session('')
         assert len(all_tasks) >= 1, 'list_by_session should return tasks'
     finally:
-        shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+        # Manual cleanup - remove the temp directory created by mkdtemp
+        temp_dir = os.path.dirname(db_path)
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
     
     print(f'  [PASS] Persistence tests (3/3)')
 

@@ -158,7 +158,7 @@ class ApprovalManager:
         grant_id = f"grant-{self._next_grant_id}"
         self._next_grant_id += 1
         grant = ModelApprovalGrant(
-            grant_id=TaskID(grant_id), effect_id=effect_id, scope=scope,
+            grant_id=TaskID(grant_id), task_id=TaskID(task_id), effect_id=effect_id, scope=scope,
             expiry=expires_at, decision="pending")
         self._grants[grant_id] = grant
         logger.info("Created grant: %s (effect=%s, scope=%s)", grant_id, effect_id, scope)
