@@ -1,0 +1,67 @@
+# JARVIS Voice Intelligence & Desktop Services — Example Configuration
+# Copy to ~/.jarvis/voice_config.toml and adjust for your machine.
+# Privacy: raw audio is NEVER persisted; remote cloud STT/TTS is disallowed.
+
+[audio]
+# Leave device IDs omitted to use the OS default input/output device.
+# input_device_id = "avfoundation:1"
+# output_device_id = "External Headphones"
+sample_rate_hz = 16000
+channels = 1
+chunk_duration_ms = 100
+recording_timeout_sec = 15.0
+persist_raw_audio = false
+max_recovery_attempts = 2
+capture_backend = "auto" # auto | ffmpeg | sounddevice | fake
+
+[vad]
+enabled = true
+energy_threshold = 0.015
+noise_floor_multiplier = 2.5
+min_speech_ms = 250
+silence_duration_ms = 1200
+pre_speech_timeout_sec = 6.0
+noise_calibration_ms = 300
+noise_gate_enabled = true
+
+[stt]
+backend = "auto" # auto | whisper_cpp | faster_whisper | fake
+model_id = "base" # tiny | base | small | medium | large-v3-turbo
+# model_path = "~/.jarvis/models/ggml-base.en.bin"
+language = "en" # en | ta | auto (see benchmark report for Tamil/Tanglish caveats)
+cpu_threads = 4
+compute_type = "int8"
+beam_size = 1
+confidence_review_threshold = 0.65
+unload_after_idle_sec = 300.0
+allow_remote_fallback = false
+
+[tts]
+backend = "auto" # auto | macos_say | piper | espeak_ng | fake
+# voice_id = "Aman" # macOS Indian English; "Vani" for ta_IN; "Daniel" for en_GB
+language = "en-IN"
+rate_wpm = 180
+volume = 1.0
+muted = false
+interruptible = true
+max_queue_size = 16
+allow_remote_fallback = false
+
+[orchestrator]
+enabled = false # Enable after confirming mic permission and local STT model
+activation_mode = "push_to_talk"
+require_transcript_review = false
+review_on_low_confidence = true
+suspend_mic_during_tts = true
+feedback_cooldown_ms = 250
+session_id = "voice-session-local"
+
+[desktop]
+tray_enabled = true
+hotkeys_enabled = true
+push_to_talk_hotkey = "Cmd+Shift+Space"
+stop_hotkey = "Escape"
+notifications_enabled = true
+allow_app_launch = true
+shutdown_timeout_sec = 5.0
+policy_tier = "R1"
