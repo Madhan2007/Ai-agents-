@@ -26,10 +26,16 @@ logger = logging.getLogger(__name__)
 
 
 class PolicyTier(Enum):
-    R0 = "read-only"
-    R1 = "reversible"
-    R2 = "one-time"
-    R3 = "denied"
+    R0 = "R0"
+    R1 = "R1"
+    R2 = "R2"
+    R3 = "R3"
+
+class RiskLevel(Enum):
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
 
 
 EFFECT_ID_REGEX = re.compile(r"^[a-z_][a-z0-9_.]{0,31}$")

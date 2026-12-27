@@ -17,13 +17,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import os
 from typing import Optional, Dict, Any, List, Tuple
 
-from ...domain.request_enum import Request, RequestIntent, CommandResult, TaskID, ISO8601
-from ...domain.contracts import TaskStatus, Route, PolicyTier, ISO8601 as ISO8601_
-from ...domain.models import Task as ModelTask, QuotaReservation, Memory, Preference, ApprovalGrant as ModelApprovalGrant
-from ...domain.sqlite_repo import TaskRepository, init_persistent_db, PreferenceRepository
-from ...infrastructure.engine_interface import (
+from jarvis.domain.request_enum import Request, RequestIntent, CommandResult, TaskID, ISO8601
+from jarvis.domain.contracts import TaskStatus, Route, PolicyTier, ISO8601 as ISO8601_
+from jarvis.domain.models import Task as ModelTask, QuotaReservation, Memory, Preference, ApprovalGrant as ModelApprovalGrant
+from jarvis.domain.sqlite_repo import TaskRepository, init_persistent_db, PreferenceRepository
+from jarvis.infrastructure.engine_interface import (
     AgentEngine,
     AgentRequest as EngineRequest,
     AgentResponse,
@@ -31,15 +32,15 @@ from ...infrastructure.engine_interface import (
     EngineResult,
     session_manager,
 )
-from ...infrastructure.auxiliary_gateway import AuxiliaryGateway, AuxiliaryGatewayConfig, create_default_gateway
-from ...infrastructure.opencode_adapter import OpenCodeAdapter, create_opencode_adapter
-from ...security.policy_broker import (
+from jarvis.infrastructure.auxiliary_gateway import AuxiliaryGateway, AuxiliaryGatewayConfig, create_default_gateway
+from jarvis.infrastructure.opencode_adapter import OpenCodeAdapter, create_opencode_adapter
+from jarvis.security.policy_broker import (
     TOOL_REGISTRY, RiskLevel, risk_classification,
     safe_path, AuditLogger, ApprovalManager,
     PolicyTier, EffectVerifier
 )
-from ...application.orchestrator import JARVISOrchestrator, LocalDeterministicEngine, ApprovalBroker
-from ...cli import match_intent_anchored, extract_args, determine_route_anchored, REQUIRED_ARGS
+# JARVISOrchestrator, LocalDeterministicEngine, ApprovalBroker are defined in this module
+from jarvis.cli import match_intent_anchored, extract_args, determine_route_anchored, REQUIRED_ARGS
 
 logger = logging.getLogger(__name__)
 

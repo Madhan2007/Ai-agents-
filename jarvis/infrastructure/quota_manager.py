@@ -152,13 +152,13 @@ class QuotaManager:
         self.config = config
         self.state = QuotaState(
             group=config.group,
-            ceiling=config.ceilings,
+            ceiling=config.ceiling,
         )
         self._history: List[QuotaRecord] = []
         self._log_path = config.usage_log_path
         self._lock = False  # Prevent re-entrant operations
 
-        logger.info("QuotaManager initialized: group=%s, ceiling=%.2f", config.group, config.ceilings)
+        logger.info("QuotaManager initialized: group=%s, ceiling=%.2f", config.group, config.ceiling)
 
     def reserve(self, amount: float) -> Tuple[QuotaResult, str]:
         """Attempt to reserve quota.
