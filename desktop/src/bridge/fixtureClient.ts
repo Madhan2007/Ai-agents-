@@ -9,8 +9,12 @@ import type {
   JarvisBridgeClient,
   JarvisSnapshot,
   MemoryRecord,
+  PreflightReport,
+  StreamEvent,
   TaskRecord,
+  TrayStateSnapshot,
   UpdateMemoryInput,
+  VoiceStatusContract,
 } from '../types/jarvis';
 import { createInitialFixtureSnapshot } from './fixtures';
 
@@ -64,6 +68,131 @@ export class FixtureBridgeClient implements JarvisBridgeClient {
   async getSnapshot(): Promise<JarvisSnapshot> {
     await delay(this.simulatedLatencyMs);
     return structuredClone(this.state);
+  }
+
+  async getPreflight(): Promise<PreflightReport> {
+    await delay(this.simulatedLatencyMs);
+    const checks: PreflightReport['checks'] = [
+      {
+        id: 'python',
+        label: 'Python environment',
+        status: 'ready',
+        summary: 'Simulated fixture check (connect live bridge to probe host)',
+        detail: 'Test Fixtures mode does not execute host probes.',
+        remediation: 'Switch to live local bridge in Settings to verify real Python runtime.',
+      },
+      {
+        id: 'opencode',
+        label: 'OpenCode installation',
+        status: 'unavailable',
+        summary: 'Unprobed in Test Fixtures mode',
+        detail: 'Connect live local bridge to inspect OpenCode CLI installation.',
+        remediation: 'Ensure opencode is installed and sandbox gate E06 passes before write tasks.',
+      },
+      {
+        id: 'agy',
+        label: 'Antigravity (AGY) installation',
+        status: 'unavailable',
+        summary: 'Unprobed in Test Fixtures mode',
+        detail: 'Optional backup agent engine.',
+        remediation: 'Install AGY CLI only if backup engine failover is desired.',
+      },
+      {
+        id: 'voice_engine',
+        label: 'Voice engine availability',
+        status: 'warning',
+        summary: 'Simulated local STT/TTS only (not live hardware)',
+        detail: 'Real voice availability is reported by the live bridge or jarvis_voice_services.',
+        remediation: 'Install whisper.cpp + local GGML model or faster-whisper for live speech.',
+      },
+      {
+        id: 'audio_devices',
+        label: 'Microphone & speaker availability',
+        status: 'warning',
+        summary: 'Audio hardware not probed in Test Fixtures mode',
+        detail: 'Typed fallback remains active regardless of microphone status.',
+        remediation: 'Connect live local bridge to enumerate host audio devices.',
+      },
+      {
+        id: 'database',
+        label: 'Local SQLite database',
+        status: 'ready',
+        summary: 'In-memory fixture state active (zero disk writes)',
+        detail: 'Real SQLite database lives at ~/.jarvis/jarvis_state.db.',
+        remediation: '',
+      },
+      {
+        id: 'providers',
+        label: 'Provider configuration',
+        status: 'ready',
+        summary: 'Auxiliary APIs disabled (P0 safe default)',
+        detail: 'Paid overage locked at $0.00. Keys are never stored in the UI.',
+        remediation: '',
+      },
+    ];
+    return {
+      checked_at: new Date().toISOString(),
+      fixture: true,
+      platform: 'Test Fixtures (Browser / Simulated)',
+      checks,
+      summary: { ready: 3, warning: 2, unavailable: 2, error: 0 },
+      excluded_inputs: ['image', 'camera', 'video', 'visual-screen'],
+    };
+  }
+
+  async getVoiceStatus(): Promise<VoiceStatusContract> {
+    await delay(this.simulatedLatencyMs);
+    return {
+      state: 'idle',
+      muted: this.state.settings.voice_muted,
+      language: this.state.settings.voice_language,
+      audio_device: this.state.settings.audio_device,
+      tts_voice: this.state.settings.tts_voice,
+      push_to_talk_key: this.state.settings.push_to_talk_key,
+      backend_connected: false,
+      note: 'Fixture mode — simulated voice status only.',
+    };
+  }
+
+  async getTrayState(): Promise<TrayStateSnapshot> {
+    await delay(this.simulatedLatencyMs);
+    const pending = this.state.approvals.filter((a) => !a.consumed_at && a.decision === 'pending').length;
+    const active = this.state.tasks.filter((t) =>
+      ['RECEIVED', 'ROUTED', 'WAITING_APPROVAL', 'RUNNING', 'VERIFYING'].includes(t.status),
+    ).length;
+    return {
+      voice_state: 'idle',
+      tooltip: `JARVIS — Test Fixtures (${active} active, ${pending} approval)`,
+      microphone_active: false,
+      muted: this.state.settings.voice_muted,
+      backend_connected: false,
+      emergency_stopped: this.state.health.emergency_stopped,
+      pending_approvals: pending,
+      active_tasks: active,
+    };
+  }
+
+  async streamChat(
+    text: string,
+    source: InputSource,
+    onEvent: (event: StreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<ChatDispatchResult> {
+    const result = await this.sendChat(text, source);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (result.task) {
+      onEvent({ event: 'task.received', data: { task_id: result.task.id, status: 'RECEIVED' } });
+      onEvent({ event: 'task.routed', data: { task_id: result.task.id, route: result.task.route } });
+    }
+    const words = result.message.content.split(' ');
+    for (let i = 0; i < words.length; i += 4) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const chunk = (i > 0 ? ' ' : '') + words.slice(i, i + 4).join(' ');
+      onEvent({ event: 'message.delta', data: { delta: chunk } });
+      if (this.simulatedLatencyMs > 0) await delay(Math.min(25, this.simulatedLatencyMs));
+    }
+    onEvent({ event: 'done', data: result });
+    return result;
   }
 
   async sendChat(text: string, source: InputSource): Promise<ChatDispatchResult> {

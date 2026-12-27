@@ -1,4 +1,4 @@
-import { Mic, Send, Terminal } from 'lucide-react';
+import { Mic, Send, Square, Terminal } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useJarvis } from '../../context/JarvisContext';
 import { formatTime, shortId } from '../../utils/format';
@@ -13,8 +13,20 @@ const QUICK_COMMANDS = [
 ];
 
 export function ChatView() {
-  const { snapshot, loading, error, bridgeMode, sendChat, busyAction, isEmergencyStopped, setActiveView, refresh } =
-    useJarvis();
+  const {
+    snapshot,
+    loading,
+    error,
+    bridgeMode,
+    sendChat,
+    abortStream,
+    streamingDraft,
+    isStreaming,
+    busyAction,
+    isEmergencyStopped,
+    setActiveView,
+    refresh,
+  } = useJarvis();
   const [draft, setDraft] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -109,7 +121,7 @@ export function ChatView() {
             return (
               <article
                 key={msg.id}
-                className={`max-w-[72ch] rounded-[var(--radius-panel)] border px-4 py-3 ${
+                className={`w-fit max-w-[85%] sm:max-w-[72ch] rounded-[var(--radius-panel)] border px-4 py-3 ${
                   isUser ? 'ml-auto border-accent/30 bg-accent-soft/70' : 'mr-auto border-line bg-raised'
                 }`}
               >
@@ -125,7 +137,7 @@ export function ChatView() {
                     </>
                   ) : null}
                   {msg.task_id ? (
-                    <span className="font-mono text-[10px] text-ink-muted">#{shortId(msg.task_id, 8)}</span>
+                    <span className="font-mono text-[10px] text-ink-muted">#{shortId(msg.task_id, 14)}</span>
                   ) : null}
                   {typeof msg.elapsed_ms === 'number' ? (
                     <span className="font-mono tabular-nums">{msg.elapsed_ms} ms</span>
@@ -136,6 +148,21 @@ export function ChatView() {
             );
           })
         )}
+        {streamingDraft !== null ? (
+          <article
+            aria-label="Streaming response"
+            className="mr-auto max-w-[72ch] rounded-[var(--radius-panel)] border border-accent/40 bg-raised px-4 py-3"
+          >
+            <div className="mb-1.5 flex items-center gap-2 text-[11px] text-ink-muted">
+              <span className="font-semibold text-accent">JARVIS</span>
+              <StatusBadge tone="accent" icon="loading" label="Streaming" />
+            </div>
+            <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
+              {streamingDraft || 'Routing request…'}
+              <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-accent align-middle" aria-hidden="true" />
+            </p>
+          </article>
+        ) : null}
         <div ref={endRef} />
       </div>
 
@@ -172,14 +199,25 @@ export function ChatView() {
           }
           className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent disabled:opacity-50"
         />
-        <button
-          type="submit"
-          disabled={!draft.trim() || busyAction || isEmergencyStopped}
-          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-4 py-2.5 text-sm font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <Send className="h-4 w-4" aria-hidden="true" />
-          <span>Send</span>
-        </button>
+        {isStreaming ? (
+          <button
+            type="button"
+            onClick={abortStream}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-danger/50 bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger hover:bg-danger hover:text-white"
+          >
+            <Square className="h-4 w-4" aria-hidden="true" />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!draft.trim() || busyAction || isEmergencyStopped}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-accent px-4 py-2.5 text-sm font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+            <span>Send</span>
+          </button>
+        )}
       </form>
     </div>
   );

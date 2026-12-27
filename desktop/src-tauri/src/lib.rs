@@ -3,12 +3,16 @@
 //! Security boundaries:
 //! - No arbitrary shell execution exposed to the webview.
 //! - Only loopback HTTP bridge metadata (127.0.0.1) is accepted.
-//! - Managed Python bridge child process is terminated cleanly on emergency stop or exit.
+//! - Managed Python bridge child process is terminated cleanly on emergency stop or app exit.
+//! - Exposes typed system tray state interface so UI updates remain decoupled from OS chrome.
 
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use std::time::{Duration, Instant};
+use tauri::{Manager, RunEvent, State};
 
 const DEFAULT_BRIDGE_HOST: &str = "127.0.0.1";
 const DEFAULT_BRIDGE_PORT: u16 = 8765;
@@ -18,6 +22,7 @@ struct BridgeState {
     child: Mutex<Option<Child>>,
     port: Mutex<u16>,
     token: Mutex<Option<String>>,
+    tray: Mutex<Option<TrayStateSnapshot>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +35,18 @@ pub struct BridgeInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrayStateSnapshot {
+    pub voice_state: String,
+    pub tooltip: String,
+    pub microphone_active: bool,
+    pub muted: bool,
+    pub backend_connected: bool,
+    pub emergency_stopped: bool,
+    pub pending_approvals: u32,
+    pub active_tasks: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopDiagnostics {
     pub os: String,
     pub arch: String,
@@ -39,12 +56,9 @@ pub struct DesktopDiagnostics {
 }
 
 fn generate_ephemeral_token() -> String {
-    // Derive 32 bytes from OS entropy via Rust std random hash / timestamp fallback without extra crates.
-    // On macOS/Linux read /dev/urandom directly for cryptographic entropy.
     #[cfg(unix)]
     {
         use std::fs::File;
-        use std::io::Read;
         if let Ok(mut f) = File::open("/dev/urandom") {
             let mut buf = [0u8; 32];
             if f.read_exact(&mut buf).is_ok() {
@@ -52,12 +66,76 @@ fn generate_ephemeral_token() -> String {
             }
         }
     }
-    // Fallback for non-unix builds if /dev/urandom is unavailable (never logs secrets).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{:032x}{:016x}", now, std::process::id())
+}
+
+fn wait_for_loopback_ready(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let addr_str = format!("{}:{}", DEFAULT_BRIDGE_HOST, port);
+    while Instant::now() < deadline {
+        if let Ok(mut addrs) = addr_str.to_socket_addrs() {
+            if let Some(addr) = addrs.next() {
+                if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                    let req = format!(
+                        "GET /v1/health HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+                        DEFAULT_BRIDGE_HOST, port
+                    );
+                    if stream.write_all(req.as_bytes()).is_ok() {
+                        let mut buf = [0u8; 64];
+                        if let Ok(n) = stream.read(&mut buf) {
+                            if n > 0 && std::str::from_utf8(&buf[..n]).unwrap_or("").contains("200 OK") {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    false
+}
+
+fn request_graceful_shutdown(port: u16, token: &str) {
+    let addr_str = format!("{}:{}", DEFAULT_BRIDGE_HOST, port);
+    if let Ok(mut addrs) = addr_str.to_socket_addrs() {
+        if let Some(addr) = addrs.next() {
+            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+                let req = format!(
+                    "POST /v1/shutdown HTTP/1.1\r\nHost: {}:{}\r\nX-Jarvis-Token: {}\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{}}",
+                    DEFAULT_BRIDGE_HOST, port, token
+                );
+                let _ = stream.write_all(req.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    }
+}
+
+fn terminate_managed_bridge(state: &BridgeState, graceful: bool) {
+    let port = *state.port.lock().unwrap_or_else(|e| e.into_inner());
+    let token = state.token.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = guard.take() {
+        if graceful && port >= 1024 {
+            if let Some(tok) = token.as_deref() {
+                request_graceful_shutdown(port, tok);
+                let deadline = Instant::now() + Duration::from_millis(1200);
+                while Instant::now() < deadline {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 #[tauri::command]
@@ -125,7 +203,6 @@ fn start_local_bridge(state: State<'_, BridgeState>, port: Option<u16>) -> Resul
         *guard = None;
     }
 
-    // Locate jarvis_desktop_bridge/server.py relative to the repo root (dev) or current working directory.
     let candidates = [
         std::path::PathBuf::from("../jarvis_desktop_bridge/server.py"),
         std::path::PathBuf::from("jarvis_desktop_bridge/server.py"),
@@ -159,6 +236,16 @@ fn start_local_bridge(state: State<'_, BridgeState>, port: Option<u16>) -> Resul
     *guard = Some(child);
     *state.port.lock().unwrap_or_else(|e| e.into_inner()) = target_port;
     *state.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
+    drop(guard);
+
+    let ready = wait_for_loopback_ready(target_port, Duration::from_secs(4));
+    if !ready {
+        terminate_managed_bridge(&state, false);
+        return Err(format!(
+            "Local Python bridge failed readiness check on http://{}:{} within 4s",
+            DEFAULT_BRIDGE_HOST, target_port
+        ));
+    }
 
     Ok(BridgeInfo {
         managed: true,
@@ -170,39 +257,56 @@ fn start_local_bridge(state: State<'_, BridgeState>, port: Option<u16>) -> Resul
 }
 
 #[tauri::command]
+fn stop_local_bridge(state: State<'_, BridgeState>) -> Result<String, String> {
+    terminate_managed_bridge(&state, true);
+    Ok("Managed local bridge process stopped cleanly.".to_string())
+}
+
+#[tauri::command]
 fn emergency_stop_bridge(state: State<'_, BridgeState>) -> Result<String, String> {
-    let mut guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut child) = guard.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-        *state.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return Ok("Managed local bridge process terminated.".to_string());
-    }
-    Ok("No managed bridge process was running.".to_string())
+    terminate_managed_bridge(&state, false);
+    Ok("Managed local bridge process terminated immediately.".to_string())
+}
+
+#[tauri::command]
+fn update_tray_status(state: State<'_, BridgeState>, tray_state: TrayStateSnapshot) -> Result<(), String> {
+    *state.tray.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray_state);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_tray_status(state: State<'_, BridgeState>) -> Option<TrayStateSnapshot> {
+    state.tray.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(BridgeState::default())
         .invoke_handler(tauri::generate_handler![
             get_desktop_diagnostics,
             get_bridge_info,
             start_local_bridge,
+            stop_local_bridge,
             emergency_stop_bridge,
+            update_tray_status,
+            get_tray_status,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(state) = window.app_handle().try_state::<BridgeState>() {
-                    if let Ok(mut guard) = state.child.lock() {
-                        if let Some(mut child) = guard.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                        }
-                    }
+                    terminate_managed_bridge(&state, true);
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running JARVIS desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building JARVIS desktop application");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Some(state) = app_handle.try_state::<BridgeState>() {
+                terminate_managed_bridge(&state, true);
+            }
+        }
+    });
 }

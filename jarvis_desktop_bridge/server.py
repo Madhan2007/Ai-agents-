@@ -39,14 +39,29 @@ ALLOWED_ORIGIN_RE = re.compile(
     r"^(https?://(127\.0\.0\.1|localhost)(:\d{1,5})?|tauri://localhost|https://tauri\.localhost)$"
 )
 
-# Graceful optional imports from jarvis backend (may be actively edited on another branch)
+# Graceful optional imports from jarvis backend (never bypassed when unavailable)
 try:
     from jarvis.domain.contracts import Task as DomainTask, TaskID, TaskStatus, Route, ISO8601
     from jarvis.domain.sqlite_repo import TaskRepository, init_persistent_db
-    from jarvis.cli import match_intent_anchored, extract_args, determine_route_anchored
+    from jarvis.cli import match_intent_anchored, extract_args, determine_route_anchored, REQUIRED_ARGS
     HAS_JARVIS_BACKEND = True
 except Exception:
     HAS_JARVIS_BACKEND = False
+    REQUIRED_ARGS = {}
+
+try:
+    from jarvis.security.policy_broker import (
+        ApprovalManager as BackendApprovalManager,
+        AuditLogger as BackendAuditLogger,
+    )
+    HAS_POLICY_BROKER = True
+except Exception:
+    HAS_POLICY_BROKER = False
+
+try:
+    from jarvis_desktop_bridge.preflight import run_preflight_checks
+except Exception:  # pragma: no cover - local sibling import fallback
+    from .preflight import run_preflight_checks  # type: ignore[no-redef]
 
 
 def utc_now() -> str:
@@ -99,6 +114,17 @@ class BridgeStore:
         self._lock = threading.RLock()
         self._clock = clock or utc_now
         self._repo = None
+        self._audit_logger = None
+        self._approval_manager = None
+        self._voice_state = "idle"
+        if HAS_POLICY_BROKER and use_persistent_db:
+            try:
+                self._audit_logger = BackendAuditLogger()
+                self._approval_manager = BackendApprovalManager(audit_logger=self._audit_logger)
+                self._approval_manager.set_policy_tier("R0")
+            except Exception:
+                self._audit_logger = None
+                self._approval_manager = None
         if use_persistent_db and HAS_JARVIS_BACKEND:
             try:
                 db_path = init_persistent_db()
@@ -182,11 +208,52 @@ class BridgeStore:
                 "ok": True,
                 "mode": "live",
                 "backend_loaded": HAS_JARVIS_BACKEND,
+                "policy_broker_loaded": HAS_POLICY_BROKER,
                 "sqlite_connected": self._repo is not None,
                 "emergency_stopped": self.emergency_stopped,
                 "stop_reason": self.stop_reason,
                 "timestamp": self._clock(),
                 "excluded_inputs": ["image", "camera", "video", "visual-screen"],
+            }
+
+    def get_preflight(self) -> Dict[str, Any]:
+        with self._lock:
+            aux_enabled = bool(self.settings.get("auxiliary_enabled", False))
+        return run_preflight_checks(auxiliary_enabled=aux_enabled)
+
+    def get_voice_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "state": self._voice_state,
+                "muted": bool(self.settings.get("voice_muted", False)),
+                "language": str(self.settings.get("voice_language", "en-US")),
+                "audio_device": str(self.settings.get("audio_device", "System Default Microphone")),
+                "tts_voice": str(self.settings.get("tts_voice", "Local System Voice (Generic)")),
+                "push_to_talk_key": str(self.settings.get("push_to_talk_key", "Space")),
+                "backend_connected": HAS_JARVIS_BACKEND,
+                "note": "Connect jarvis_voice_services worker for live local audio capture and STT.",
+            }
+
+    def get_tray_state(self) -> Dict[str, Any]:
+        with self._lock:
+            pending = sum(1 for a in self.approvals if not a.get("consumed_at") and a.get("decision") == "pending")
+            active = sum(
+                1 for t in self.tasks
+                if t["status"] in {"RECEIVED", "ROUTED", "WAITING_APPROVAL", "RUNNING", "VERIFYING"}
+            )
+            return {
+                "voice_state": self._voice_state,
+                "tooltip": (
+                    "JARVIS — Emergency Stop Active"
+                    if self.emergency_stopped
+                    else f"JARVIS — Local Ready ({active} active, {pending} approval)"
+                ),
+                "microphone_active": self._voice_state == "listening",
+                "muted": bool(self.settings.get("voice_muted", False)),
+                "backend_connected": HAS_JARVIS_BACKEND,
+                "emergency_stopped": self.emergency_stopped,
+                "pending_approvals": pending,
+                "active_tasks": active,
             }
 
     def get_snapshot(self) -> Dict[str, Any]:
@@ -344,13 +411,25 @@ class BridgeStore:
             if HAS_JARVIS_BACKEND:
                 intent, raw_args = match_intent_anchored(clean)
                 intent_name = intent.name
-                extracted = extract_args(intent, raw_args)
+                required = REQUIRED_ARGS.get(intent, []) if isinstance(REQUIRED_ARGS, dict) else []
+                extracted = extract_args(intent, raw_args, required)
                 args = extracted if isinstance(extracted, dict) else {}
                 route_enum = determine_route_anchored(intent, args)
                 route_value = route_enum.value
+            else:
+                # Deny-by-default: refuse to bypass policy enforcement or fabricate results without jarvis core.
+                reply = (
+                    "JARVIS backend modules could not be loaded. Refusing to bypass policy enforcement "
+                    "or fabricate local execution results."
+                )
+                cmd_status = "UNAVAILABLE"
+                task_status = "FAILED"
+                route_value = "local"
 
             lower = clean.lower()
-            if intent_name == "TIME" or lower in {"time", "what time is it"}:
+            if not HAS_JARVIS_BACKEND:
+                pass
+            elif intent_name == "TIME" or lower in {"time", "what time is it"}:
                 local_t = datetime.now().strftime("%H:%M:%S")
                 reply = f"Current local time: {local_t} (deterministic local command — zero external calls)."
                 route_value = "local"
@@ -515,6 +594,38 @@ class BridgeStore:
                 return True
         return False
 
+    def cancel_task(self, task_id: str) -> Dict[str, Any]:
+        with self._lock:
+            for task in self.tasks:
+                if task["id"] == task_id:
+                    now = self._clock()
+                    if task["status"] in {"COMPLETED", "FAILED", "CANCELLED"}:
+                        return dict(task)
+                    task["status"] = "CANCELLED"
+                    task["outcome"] = "CANCELLED"
+                    task["updated_at"] = now
+                    task["version"] = int(task.get("version", 1)) + 1
+                    task["summary"] = "Cancelled by user via desktop bridge. No further steps dispatched."
+                    task["steps"] = [
+                        {**s, "status": "cancelled", "timestamp": now}
+                        if s.get("status") in {"active", "pending"}
+                        else s
+                        for s in task.get("steps", [])
+                    ]
+                    if self._audit_logger is not None:
+                        try:
+                            self._audit_logger.log_cancellation(task_id, "task.cancel", "desktop_ui_request")
+                        except Exception:
+                            pass
+                    if self._repo is not None:
+                        try:
+                            self._repo.update_status(TaskID(task_id), TaskStatus.CANCELLED)
+                        except Exception:
+                            pass
+                    self._append_log("task", "warning", "task.cancelled", {"source": "desktop_ui"}, task_id=task_id)
+                    return dict(task)
+        raise KeyError(f"Task not found: {task_id}")
+
     def decide_approval(self, grant_id: str, decision: str) -> Dict[str, Any]:
         if decision not in {"approve", "deny"}:
             raise ValueError("Decision must be 'approve' or 'deny'")
@@ -523,6 +634,20 @@ class BridgeStore:
                 if item["grant_id"] == grant_id:
                     if item.get("consumed_at"):
                         raise ValueError("Grant already consumed (replay rejected)")
+                    # Never bypass policy: R3 actions cannot be approved in P0.
+                    if decision == "approve" and item.get("policy_tier") == "R3":
+                        raise ValueError("Policy tier R3 actions cannot be approved in P0.")
+                    # Delegate approval/denial enforcement to the real JARVIS backend ApprovalManager.
+                    if decision == "approve":
+                        if self._approval_manager is None:
+                            raise ValueError(
+                                "Real JARVIS policy broker is unavailable; refusing to approve without backend authorization."
+                            )
+                        ok, msg = self._approval_manager.consume_grant(grant_id, str(item.get("task_id", "")))
+                        if not ok:
+                            raise ValueError(f"Policy broker rejected grant: {msg}")
+                    elif self._approval_manager is not None:
+                        self._approval_manager.revoke_grant(grant_id, str(item.get("task_id", "")))
                     item["decision"] = decision
                     item["consumed_at"] = self._clock()
                     self._append_log(
@@ -552,25 +677,6 @@ class BridgeStore:
                     self.settings[key] = value
             self._append_log("settings", "info", "settings.updated", {"keys": sorted(k for k in patch if k in allowed_keys)})
             return dict(self.settings)
-
-    def cancel_task(self, task_id: str) -> Dict[str, Any]:
-        with self._lock:
-            for task in self.tasks:
-                if task["id"] == task_id:
-                    now = self._clock()
-                    task["status"] = "CANCELLED"
-                    task["outcome"] = "CANCELLED"
-                    task["updated_at"] = now
-                    task["summary"] = "Cancelled by user. No further steps dispatched."
-                    task["steps"] = [
-                        {**s, "status": "cancelled", "timestamp": now}
-                        if s.get("status") in {"active", "pending"}
-                        else s
-                        for s in task.get("steps", [])
-                    ]
-                    self._append_log("task", "warning", "task.cancelled", {"task_id": task_id}, task_id=task_id)
-                    return dict(task)
-        raise KeyError(f"Task not found: {task_id}")
 
     def emergency_stop(self, reason: str = "Emergency stop triggered from desktop UI") -> Dict[str, Any]:
         with self._lock:
@@ -714,6 +820,12 @@ def create_handler(store: BridgeStore, token: str, bound_port: int) -> type[Base
                 self._send_json(200, {"logs": logs})
             elif path == "/v1/settings":
                 self._send_json(200, {"settings": store.settings})
+            elif path == "/v1/preflight":
+                self._send_json(200, store.get_preflight())
+            elif path == "/v1/voice/status":
+                self._send_json(200, store.get_voice_status())
+            elif path == "/v1/tray/state":
+                self._send_json(200, store.get_tray_state())
             else:
                 self._send_json(404, {"error": "Endpoint not found"})
 
@@ -726,6 +838,32 @@ def create_handler(store: BridgeStore, token: str, bound_port: int) -> type[Base
                 if path == "/v1/chat":
                     result = store.handle_chat(str(body.get("text", "")), str(body.get("source", "typed")))
                     self._send_json(200, result)
+                elif path == "/v1/chat/stream":
+                    result = store.handle_chat(str(body.get("text", "")), str(body.get("source", "typed")))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Connection", "close")
+                    self._set_cors(self.headers.get("Origin"))
+                    self.end_headers()
+
+                    def _emit(event_name: str, payload: Dict[str, Any]) -> None:
+                        chunk = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+
+                    task_obj = result.get("task")
+                    if task_obj:
+                        _emit("task.received", {"task_id": task_obj["id"], "status": "RECEIVED"})
+                        _emit("task.routed", {"task_id": task_obj["id"], "route": task_obj["route"]})
+                    reply_text = str(result["message"].get("content", ""))
+                    if reply_text:
+                        words = reply_text.split(" ")
+                        for idx in range(0, len(words), 4):
+                            piece = " ".join(words[idx:idx + 4])
+                            if idx > 0:
+                                piece = " " + piece
+                            _emit("message.delta", {"delta": piece})
+                    _emit("done", result)
                 elif path == "/v1/memories":
                     record = store.create_memory(body)
                     self._send_json(201, {"memory": record})
@@ -735,14 +873,17 @@ def create_handler(store: BridgeStore, token: str, bound_port: int) -> type[Base
                 elif path == "/v1/resume":
                     result = store.resume_system()
                     self._send_json(200, result)
+                elif path == "/v1/shutdown":
+                    self._send_json(200, {"shutting_down": True})
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                elif path.startswith("/v1/tasks/") and path.endswith("/cancel"):
+                    task_id = path.split("/")[3]
+                    updated_task = store.cancel_task(task_id)
+                    self._send_json(200, updated_task)
                 elif path.startswith("/v1/approvals/") and path.endswith("/decide"):
                     grant_id = path.split("/")[3]
                     updated = store.decide_approval(grant_id, str(body.get("decision", "")))
                     self._send_json(200, {"approval": updated})
-                elif path.startswith("/v1/tasks/") and path.endswith("/cancel"):
-                    task_id = path.split("/")[3]
-                    updated = store.cancel_task(task_id)
-                    self._send_json(200, updated)
                 else:
                     self._send_json(404, {"error": "Endpoint not found"})
             except ValueError as exc:

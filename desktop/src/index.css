@@ -74,6 +74,11 @@
   ::-webkit-scrollbar-thumb:hover {
     background: var(--color-ink-muted);
   }
+
+  /* Match native checkboxes to dark surface */
+  input[type="checkbox"] {
+    color-scheme: dark;
+  }
 }
 
 /* Functional animations only — voice ring pulse when listening & panel fade */

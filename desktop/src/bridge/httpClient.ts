@@ -9,8 +9,12 @@ import type {
   JarvisBridgeClient,
   JarvisSnapshot,
   MemoryRecord,
+  PreflightReport,
+  StreamEvent,
   TaskRecord,
+  TrayStateSnapshot,
   UpdateMemoryInput,
+  VoiceStatusContract,
 } from '../types/jarvis';
 
 const LOOPBACK_URL_RE = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{2,5})?$/;
@@ -78,8 +82,82 @@ export class HttpBridgeClient implements JarvisBridgeClient {
     return this.request<JarvisSnapshot>('GET', '/v1/snapshot');
   }
 
+  getPreflight(): Promise<PreflightReport> {
+    return this.request<PreflightReport>('GET', '/v1/preflight');
+  }
+
+  getVoiceStatus(): Promise<VoiceStatusContract> {
+    return this.request<VoiceStatusContract>('GET', '/v1/voice/status');
+  }
+
+  getTrayState(): Promise<TrayStateSnapshot> {
+    return this.request<TrayStateSnapshot>('GET', '/v1/tray/state');
+  }
+
   sendChat(text: string, source: InputSource): Promise<ChatDispatchResult> {
     return this.request<ChatDispatchResult>('POST', '/v1/chat', { text, source });
+  }
+
+  async streamChat(
+    text: string,
+    source: InputSource,
+    onEvent: (event: StreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<ChatDispatchResult> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    if (this.token) headers['X-Jarvis-Token'] = this.token;
+
+    const res = await fetch(`${this.baseUrl}/v1/chat/stream`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text, source }),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      return this.sendChat(text, source);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: ChatDispatchResult | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        let evName = '';
+        let dataRaw = '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          if (line.startsWith('data:')) dataRaw += line.slice(5).trim();
+        }
+        if (!evName || !dataRaw) continue;
+        try {
+          const parsed = JSON.parse(dataRaw);
+          if (evName === 'task.received') onEvent({ event: 'task.received', data: parsed });
+          else if (evName === 'task.routed') onEvent({ event: 'task.routed', data: parsed });
+          else if (evName === 'message.delta') onEvent({ event: 'message.delta', data: parsed });
+          else if (evName === 'done') {
+            finalResult = parsed as ChatDispatchResult;
+            onEvent({ event: 'done', data: finalResult });
+          }
+        } catch {
+          // Ignore malformed SSE frames safely
+        }
+      }
+    }
+    if (!finalResult) {
+      return this.sendChat(text, source);
+    }
+    return finalResult;
   }
 
   async createMemory(input: CreateMemoryInput): Promise<MemoryRecord> {

@@ -100,7 +100,7 @@ export function MemoryView() {
           <button
             type="submit"
             disabled={!content.trim() || busyAction}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Save memory

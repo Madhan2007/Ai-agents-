@@ -68,6 +68,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     setActiveView,
     snapshot,
     bridgeMode,
+    connectionState,
     isEmergencyStopped,
     setStopModalOpen,
     loading,
@@ -175,7 +176,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex items-center gap-2">
           <div className="hidden items-center gap-2 md:flex">
             {bridgeMode === 'live' ? (
-              <StatusBadge tone="ok" icon="check" label="Live local bridge" />
+              connectionState === 'reconnecting' ? (
+                <StatusBadge tone="warn" icon="loading" label="Reconnecting…" />
+              ) : connectionState === 'disconnected' ? (
+                <StatusBadge tone="danger" icon="offline" label="Bridge disconnected" />
+              ) : (
+                <StatusBadge tone="ok" icon="check" label="Live local bridge" />
+              )
             ) : bridgeMode === 'offline' ? (
               <StatusBadge tone="danger" icon="offline" label="Offline" />
             ) : (
@@ -263,10 +270,22 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/* Left navigation rail */}
         <nav
           aria-label="Main navigation"
+          aria-hidden={false}
           className={`${
-            drawerOpen ? 'translate-x-0' : '-translate-x-full'
+            drawerOpen ? 'translate-x-0 visible' : '-translate-x-full invisible lg:visible'
           } fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-surface px-3 py-3 transition-transform duration-150 lg:static lg:translate-x-0 lg:shrink-0`}
         >
+          <div className="mb-2 flex items-center justify-between border-b border-line pb-2 lg:hidden">
+            <span className="text-sm font-semibold text-ink">Navigation</span>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close navigation drawer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border border-line bg-raised text-ink-secondary hover:text-ink"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
           <div className="flex-1 overflow-y-auto">
             {renderNavGroup('core')}
             {renderNavGroup('governance')}
@@ -286,7 +305,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           tabIndex={-1}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas p-4 sm:p-6 focus:outline-none"
         >
-          <div className="animate-panel-reveal mx-auto flex w-full max-w-6xl flex-1 flex-col">{children}</div>
+          <div key={activeView} className="animate-panel-reveal mx-auto flex w-full max-w-6xl flex-1 flex-col">
+            {children}
+          </div>
         </main>
       </div>
 

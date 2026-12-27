@@ -39,7 +39,63 @@ export type VoiceState =
   | 'PROCESSING'
   | 'SPEAKING'
   | 'STOPPING'
+  | 'CANCELLED'
   | 'ERROR';
+
+export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'fixtures' | 'offline';
+
+export type PreflightStatus = 'ready' | 'warning' | 'unavailable' | 'error';
+
+export interface PreflightCheck {
+  id: 'python' | 'opencode' | 'agy' | 'voice_engine' | 'audio_devices' | 'database' | 'providers';
+  label: string;
+  status: PreflightStatus;
+  summary: string;
+  detail: string;
+  remediation: string;
+}
+
+export interface PreflightReport {
+  checked_at: string;
+  fixture: boolean;
+  platform: string;
+  checks: PreflightCheck[];
+  summary: {
+    ready: number;
+    warning: number;
+    unavailable: number;
+    error: number;
+  };
+  excluded_inputs: string[];
+}
+
+export interface VoiceStatusContract {
+  state: string;
+  muted: boolean;
+  language: string;
+  audio_device: string;
+  tts_voice: string;
+  push_to_talk_key: string;
+  backend_connected: boolean;
+  note?: string;
+}
+
+export interface TrayStateSnapshot {
+  voice_state: string;
+  tooltip: string;
+  microphone_active: boolean;
+  muted: boolean;
+  backend_connected: boolean;
+  emergency_stopped: boolean;
+  pending_approvals: number;
+  active_tasks: number;
+}
+
+export type StreamEvent =
+  | { event: 'task.received'; data: { task_id: string; status: string } }
+  | { event: 'task.routed'; data: { task_id: string; route: string } }
+  | { event: 'message.delta'; data: { delta: string } }
+  | { event: 'done'; data: ChatDispatchResult };
 
 export type BridgeMode = 'fixtures' | 'live' | 'offline';
 
@@ -201,6 +257,7 @@ export interface BridgeHealth {
   ok: boolean;
   mode: BridgeMode;
   backend_loaded: boolean;
+  policy_broker_loaded?: boolean;
   sqlite_connected: boolean;
   emergency_stopped: boolean;
   stop_reason: string | null;
@@ -251,7 +308,16 @@ export interface JarvisBridgeClient {
   readonly mode: BridgeMode;
   getHealth(): Promise<BridgeHealth>;
   getSnapshot(): Promise<JarvisSnapshot>;
+  getPreflight(): Promise<PreflightReport>;
+  getVoiceStatus(): Promise<VoiceStatusContract>;
+  getTrayState(): Promise<TrayStateSnapshot>;
   sendChat(text: string, source: InputSource): Promise<ChatDispatchResult>;
+  streamChat?(
+    text: string,
+    source: InputSource,
+    onEvent: (event: StreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<ChatDispatchResult>;
   createMemory(input: CreateMemoryInput): Promise<MemoryRecord>;
   updateMemory(id: string, input: UpdateMemoryInput): Promise<MemoryRecord>;
   deleteMemory(id: string): Promise<void>;

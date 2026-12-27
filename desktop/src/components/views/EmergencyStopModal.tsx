@@ -14,11 +14,11 @@ export function EmergencyStopModal() {
     busyAction,
   } = useJarvis();
   const [reason, setReason] = useState('Manual stop from desktop console');
-  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!stopModalOpen) return;
-    closeBtnRef.current?.focus();
+    cancelBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setStopModalOpen(false);
     };
@@ -35,7 +35,7 @@ export function EmergencyStopModal() {
       aria-modal="true"
       aria-labelledby="stop-dialog-title"
     >
-      <div className="w-full max-w-md rounded-[var(--radius-panel)] border border-danger/50 bg-surface p-6">
+      <div className="w-full max-w-lg rounded-[var(--radius-panel)] border border-danger/50 bg-surface p-6">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-full border border-danger/40 bg-danger-soft text-danger">
@@ -49,7 +49,6 @@ export function EmergencyStopModal() {
             </div>
           </div>
           <button
-            ref={closeBtnRef}
             type="button"
             onClick={() => setStopModalOpen(false)}
             aria-label="Close stop dialog"
@@ -87,6 +86,7 @@ export function EmergencyStopModal() {
 
             <div className="flex justify-end gap-2">
               <button
+                ref={cancelBtnRef}
                 type="button"
                 onClick={() => setStopModalOpen(false)}
                 className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3.5 py-2 text-sm text-ink hover:bg-elevated"
@@ -129,6 +129,7 @@ export function EmergencyStopModal() {
 
             <div className="flex justify-end gap-2">
               <button
+                ref={cancelBtnRef}
                 type="button"
                 onClick={() => setStopModalOpen(false)}
                 className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3.5 py-2 text-sm text-ink hover:bg-elevated"

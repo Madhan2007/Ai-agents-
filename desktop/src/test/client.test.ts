@@ -64,4 +64,36 @@ describe('Bridge security & fixture contract tests', () => {
     const ok = await client.sendChat('status', 'typed');
     expect(ok.message.status).toBe('OK');
   });
+
+  it('fixture client provides preflight, voice status, tray state, and streaming chat contracts', async () => {
+    const client = new FixtureBridgeClient(0);
+    const preflight = await client.getPreflight();
+    expect(preflight.fixture).toBe(true);
+    expect(preflight.checks.map((c) => c.id)).toEqual([
+      'python',
+      'opencode',
+      'agy',
+      'voice_engine',
+      'audio_devices',
+      'database',
+      'providers',
+    ]);
+
+    const voice = await client.getVoiceStatus();
+    expect(voice.state).toBe('idle');
+
+    const tray = await client.getTrayState();
+    expect(tray.pending_approvals).toBeGreaterThanOrEqual(1);
+
+    const events: string[] = [];
+    let streamed = '';
+    const done = await client.streamChat('what time is it', 'typed', (ev) => {
+      events.push(ev.event);
+      if (ev.event === 'message.delta') streamed += ev.data.delta;
+    });
+    expect(events).toContain('task.received');
+    expect(events).toContain('message.delta');
+    expect(events).toContain('done');
+    expect(streamed).toBe(done.message.content);
+  });
 });

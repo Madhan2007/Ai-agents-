@@ -91,7 +91,7 @@ export function QuotaView() {
           Paid overage protection: {paidConsent ? 'Owner consent recorded' : 'Blocked ($0.00 default cap)'}
         </span>
         <span className="font-mono tabular-nums">
-          Reserve margin: {snapshot?.settings.reserve_margin_percent ?? 20}%
+          Reserve margin: {snapshot?.settings.reserve_margin_percent ?? 20}% ({100 - (snapshot?.settings.reserve_margin_percent ?? 20)}% usable cap)
         </span>
       </div>
 
@@ -118,7 +118,10 @@ export function QuotaView() {
                       icon={q.status === 'cooldown' ? 'clock' : q.status === 'exhausted' ? 'danger' : undefined}
                       label={q.status}
                     />
-                    <StatusBadge tone="info" label={`Usage: ${q.usage_certainty}`} />
+                    <StatusBadge
+                      tone={q.usage_certainty === 'actual' ? 'ok' : q.usage_certainty === 'estimated' ? 'info' : 'warn'}
+                      label={`Usage: ${q.usage_certainty}`}
+                    />
                   </div>
                   <p className="mt-1 text-xs text-ink-secondary">{q.note}</p>
                 </div>

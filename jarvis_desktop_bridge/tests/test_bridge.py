@@ -133,6 +133,74 @@ class BridgeSecurityAndApiTests(unittest.TestCase):
         self.assertNotIn("sk-", redacted)
         self.assertIn("[REDACTED_KEY]", redacted)
 
+    def test_preflight_checks_all_required_categories_without_secrets(self) -> None:
+        code, body = self._req("GET", "/v1/preflight", token=self.token)
+        self.assertEqual(code, 200)
+        self.assertFalse(body["fixture"])
+        ids = {c["id"] for c in body["checks"]}
+        for expected in ("python", "opencode", "agy", "voice_engine", "audio_devices", "database", "providers"):
+            self.assertIn(expected, ids)
+        serialized = json.dumps(body)
+        self.assertNotIn("test-session-token", serialized)
+
+    def test_voice_status_and_tray_state_contracts(self) -> None:
+        code, voice = self._req("GET", "/v1/voice/status", token=self.token)
+        self.assertEqual(code, 200)
+        self.assertIn("state", voice)
+        self.assertIn("language", voice)
+
+        code, tray = self._req("GET", "/v1/tray/state", token=self.token)
+        self.assertEqual(code, 200)
+        self.assertIn("tooltip", tray)
+        self.assertIn("pending_approvals", tray)
+        self.assertIn("active_tasks", tray)
+
+    def test_task_cancel_and_approval_broker_enforcement(self) -> None:
+        code, chat = self._req("POST", "/v1/chat", {"text": "status", "source": "typed"}, token=self.token)
+        self.assertEqual(code, 200)
+        task_id = chat["task"]["id"]
+        # Cancelling an already-terminal task stays idempotent
+        code, cancelled = self._req("POST", f"/v1/tasks/{task_id}/cancel", {}, token=self.token)
+        self.assertEqual(code, 200)
+        self.assertEqual(cancelled["status"], "COMPLETED")
+
+        # Inject a pending R2 grant and confirm approval refuses without real ApprovalManager
+        self.store.approvals.append({
+            "grant_id": "g-test-r2",
+            "task_id": "t-r2",
+            "effect_id": "workspace.apply_patch",
+            "policy_tier": "R2",
+            "decision": "pending",
+            "consumed_at": None,
+        })
+        code, denied = self._req(
+            "POST", "/v1/approvals/g-test-r2/decide", {"decision": "approve"}, token=self.token
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("refusing to approve", denied["error"].lower())
+
+        # Deny always remains safe and allowed
+        code, ok_deny = self._req(
+            "POST", "/v1/approvals/g-test-r2/decide", {"decision": "deny"}, token=self.token
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(ok_deny["approval"]["decision"], "deny")
+
+    def test_chat_stream_sse_emits_deltas_and_done(self) -> None:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/stream",
+            data=json.dumps({"text": "what time is it", "source": "typed"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Jarvis-Token": self.token},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+            raw = resp.read().decode("utf-8")
+        self.assertIn("event: task.received", raw)
+        self.assertIn("event: message.delta", raw)
+        self.assertIn("event: done", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

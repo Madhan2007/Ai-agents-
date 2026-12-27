@@ -1,4 +1,4 @@
-import { Play, Save } from 'lucide-react';
+import { Play, Save, Square } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { isTauriEnvironment } from '../../bridge/httpClient';
 import { useJarvis } from '../../context/JarvisContext';
@@ -11,6 +11,8 @@ export function SettingsView() {
     bridgeUrl,
     connectBridge,
     startManagedBridge,
+    stopManagedBridge,
+    connectionState,
     updateSettings,
     busyAction,
   } = useJarvis();
@@ -85,14 +87,24 @@ export function SettingsView() {
             </p>
           </div>
           {isTauriEnvironment() ? (
-            <button
-              type="button"
-              onClick={() => void startManagedBridge()}
-              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/40 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-canvas"
-            >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              Start local bridge
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void startManagedBridge()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/40 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-canvas"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Start local bridge
+              </button>
+              <button
+                type="button"
+                onClick={() => void stopManagedBridge()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-danger/50 hover:text-danger"
+              >
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                Stop bridge
+              </button>
+            </div>
           ) : null}
         </div>
 
@@ -123,7 +135,7 @@ export function SettingsView() {
               onChange={(e) => setUrlInput(e.target.value)}
               disabled={targetMode !== 'live'}
               placeholder="http://127.0.0.1:8765"
-              className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 font-mono text-sm text-ink disabled:opacity-50"
+              className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 font-mono text-sm text-ink disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
           <div>
@@ -138,12 +150,15 @@ export function SettingsView() {
               disabled={targetMode !== 'live'}
               placeholder="Paste token from bridge console"
               autoComplete="off"
-              className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 font-mono text-sm text-ink disabled:opacity-50"
+              className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 font-mono text-sm text-ink disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-ink-muted">
+            Connection state: <span className="font-mono text-ink-secondary">{connectionState}</span>
+          </span>
           <button
             type="submit"
             className="rounded-[var(--radius-control)] bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover"
@@ -258,8 +273,8 @@ export function SettingsView() {
               onChange={(e) => setPolicyTier(e.target.value as PolicyTier)}
               className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 text-sm text-ink"
             >
-              <option value="R0">R0 — Read-only default (recommended)</option>
-              <option value="R1">R1 — Allow scoped reversible actions</option>
+              <option value="R0">R0 — Read-only (recommended)</option>
+              <option value="R1">R1 — Scoped reversible</option>
             </select>
           </div>
 

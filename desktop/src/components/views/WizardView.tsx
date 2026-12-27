@@ -1,22 +1,48 @@
-import { CheckCircle2, ChevronLeft, ChevronRight } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { useJarvis } from '../../context/JarvisContext';
+import type { PreflightCheck, PreflightReport } from '../../types/jarvis';
+import { LoadingSkeleton } from '../layout/EmptyState';
 import { StatusBadge } from '../layout/StatusBadge';
 
 const STEPS = [
-  { id: 1, title: 'Environment & safety' },
-  { id: 2, title: 'Voice & privacy' },
-  { id: 3, title: 'Engines & quota' },
-  { id: 4, title: 'Confirm baseline' },
+  { id: 1, title: 'Environment checks' },
+  { id: 2, title: 'Security scope' },
+  { id: 3, title: 'Voice & privacy' },
+  { id: 4, title: 'Engines & quota' },
+  { id: 5, title: 'Confirm baseline' },
 ] as const;
 
+function preflightTone(status: PreflightCheck['status']) {
+  if (status === 'ready') return 'ok' as const;
+  if (status === 'warning') return 'warn' as const;
+  if (status === 'error') return 'danger' as const;
+  return 'neutral' as const;
+}
+
 export function WizardView() {
-  const { snapshot, updateSettings, setActiveView, pushToast, busyAction } = useJarvis();
+  const { snapshot, runPreflight, updateSettings, setActiveView, pushToast, busyAction, bridgeMode } = useJarvis();
   const [step, setStep] = useState(1);
+  const [preflight, setPreflight] = useState<PreflightReport | null>(null);
+  const [checking, setChecking] = useState(false);
   const [safetyAck, setSafetyAck] = useState(false);
   const [language, setLanguage] = useState(snapshot?.settings.voice_language ?? 'en-US');
   const [auxEnabled, setAuxEnabled] = useState(Boolean(snapshot?.settings.auxiliary_enabled));
   const [workspacePath, setWorkspacePath] = useState(snapshot?.settings.workspace_path ?? '');
+
+  const executePreflight = useCallback(async () => {
+    setChecking(true);
+    try {
+      const report = await runPreflight();
+      if (report) setPreflight(report);
+    } finally {
+      setChecking(false);
+    }
+  }, [runPreflight]);
+
+  useEffect(() => {
+    void executePreflight();
+  }, [executePreflight, bridgeMode]);
 
   const finishWizard = async () => {
     await updateSettings({
@@ -33,20 +59,28 @@ export function WizardView() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <div>
-        <h2 className="text-lg font-semibold text-ink">Initial configuration wizard</h2>
-        <p className="text-xs text-ink-secondary">
-          Review local-first defaults before enabling optional engines or auxiliary inference.
-        </p>
+    <div className="mx-auto w-full max-w-3xl space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-ink">Initial configuration wizard</h2>
+          <p className="text-xs text-ink-secondary">
+            Verify local environment readiness and safe P0 defaults before enabling optional engines.
+          </p>
+        </div>
+        {preflight?.fixture ? (
+          <StatusBadge tone="warn" icon="info" label="Simulated fixture checks" />
+        ) : preflight ? (
+          <StatusBadge tone="ok" icon="check" label={`Live probe: ${preflight.platform}`} />
+        ) : null}
       </div>
 
-      {/* Sequential step indicator (legitimate numbered sequence) */}
-      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Setup steps">
+      {/* Sequential step indicator */}
+      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5" aria-label="Setup steps">
         {STEPS.map((s) => (
           <li
             key={s.id}
-            className={`rounded-[var(--radius-control)] border px-3 py-2 text-xs ${
+            aria-current={step === s.id ? 'step' : undefined}
+            className={`rounded-[var(--radius-control)] border px-2.5 py-2 text-xs transition-colors ${
               step === s.id
                 ? 'border-accent/50 bg-accent-soft text-accent font-medium'
                 : step > s.id
@@ -59,8 +93,91 @@ export function WizardView() {
         ))}
       </ol>
 
-      <section className="rounded-[var(--radius-panel)] border border-line bg-surface p-6 space-y-4">
+      <section className="animate-panel-reveal rounded-[var(--radius-panel)] border border-line bg-surface p-6 space-y-4">
         {step === 1 ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-ink">Environment & hardware readiness</h3>
+                <p className="text-xs text-ink-secondary">
+                  Read-only checks for Python, OpenCode, AGY, voice engines, audio hardware, SQLite, and provider env presence.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void executePreflight()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent/50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
+                Re-run checks
+              </button>
+            </div>
+
+            {checking && !preflight ? (
+              <LoadingSkeleton label="Running environment checks" />
+            ) : preflight ? (
+              <>
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div className="rounded-[var(--radius-control)] border border-ok/30 bg-ok-soft/40 px-3 py-2 text-ok">
+                    <span className="font-mono text-sm font-semibold tabular-nums">{preflight.summary.ready}</span> ready
+                  </div>
+                  <div className="rounded-[var(--radius-control)] border border-warn/30 bg-warn-soft/40 px-3 py-2 text-warn">
+                    <span className="font-mono text-sm font-semibold tabular-nums">{preflight.summary.warning}</span> warnings
+                  </div>
+                  <div className="rounded-[var(--radius-control)] border border-line bg-canvas px-3 py-2 text-ink-secondary">
+                    <span className="font-mono text-sm font-semibold tabular-nums">{preflight.summary.unavailable}</span> unavailable
+                  </div>
+                  <div className="rounded-[var(--radius-control)] border border-danger/30 bg-danger-soft/40 px-3 py-2 text-danger">
+                    <span className="font-mono text-sm font-semibold tabular-nums">{preflight.summary.error}</span> errors
+                  </div>
+                </div>
+
+                <ul className="space-y-2.5" aria-label="Preflight check results">
+                  {preflight.checks.map((chk) => {
+                    const Icon =
+                      chk.status === 'ready'
+                        ? CheckCircle2
+                        : chk.status === 'error'
+                          ? XCircle
+                          : AlertTriangle;
+                    const iconColor =
+                      chk.status === 'ready'
+                        ? 'text-ok'
+                        : chk.status === 'error'
+                          ? 'text-danger'
+                          : chk.status === 'warning'
+                            ? 'text-warn'
+                            : 'text-ink-muted';
+                    return (
+                      <li
+                        key={chk.id}
+                        className="rounded-[var(--radius-control)] border border-line bg-canvas p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Icon className={`h-4 w-4 shrink-0 ${iconColor}`} aria-hidden="true" />
+                            <span className="text-sm font-medium text-ink">{chk.label}</span>
+                          </div>
+                          <StatusBadge tone={preflightTone(chk.status)} label={chk.status} />
+                        </div>
+                        <p className="mt-1 pl-6 text-xs text-ink-secondary">{chk.summary}</p>
+                        <p className="mt-0.5 pl-6 font-mono text-[11px] text-ink-muted">{chk.detail}</p>
+                        {chk.remediation ? (
+                          <p className="mt-1 pl-6 text-[11px] text-accent">{chk.remediation}</p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            ) : (
+              <p className="text-xs text-ink-muted">
+                Preflight checks are unavailable in offline mode. Switch to live bridge or Test Fixtures in Settings.
+              </p>
+            )}
+          </>
+        ) : step === 2 ? (
           <>
             <h3 className="text-base font-semibold text-ink">Confirm security boundaries</h3>
             <ul className="space-y-2 text-sm text-ink-secondary">
@@ -100,7 +217,7 @@ export function WizardView() {
               <span>I understand model outputs are untrusted data and approvals are explicit per action.</span>
             </label>
           </>
-        ) : step === 2 ? (
+        ) : step === 3 ? (
           <>
             <h3 className="text-base font-semibold text-ink">Local voice & privacy defaults</h3>
             <p className="text-sm text-ink-secondary">
@@ -122,7 +239,7 @@ export function WizardView() {
               </select>
             </div>
           </>
-        ) : step === 3 ? (
+        ) : step === 4 ? (
           <>
             <h3 className="text-base font-semibold text-ink">Agent engines & auxiliary API opt-in</h3>
             <p className="text-sm text-ink-secondary">
@@ -177,12 +294,12 @@ export function WizardView() {
             Back
           </button>
 
-          {step < 4 ? (
+          {step < 5 ? (
             <button
               type="button"
-              disabled={step === 1 && !safetyAck}
-              onClick={() => setStep((s) => Math.min(4, s + 1))}
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:opacity-40"
+              disabled={step === 2 && !safetyAck}
+              onClick={() => setStep((s) => Math.min(5, s + 1))}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-transparent bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
             >
               Continue
               <ChevronRight className="h-4 w-4" aria-hidden="true" />

@@ -26,14 +26,14 @@ export function PermissionsView() {
       {/* Policy tier legend */}
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
         {[
-          { tier: 'R0', desc: 'Read-only, in-scope' },
-          { tier: 'R1', desc: 'Scoped reversible' },
-          { tier: 'R2', desc: 'One-time grant required' },
-          { tier: 'R3', desc: 'Denied in P0' },
+          { tier: 'R0', desc: 'Read-only, in-scope', cls: 'border-ok/30 bg-ok-soft/30 text-ok' },
+          { tier: 'R1', desc: 'Scoped reversible', cls: 'border-info/30 bg-info-soft/30 text-info' },
+          { tier: 'R2', desc: 'One-time grant required', cls: 'border-warn/30 bg-warn-soft/30 text-warn' },
+          { tier: 'R3', desc: 'Denied in P0', cls: 'border-danger/30 bg-danger-soft/30 text-danger' },
         ].map((item) => (
-          <div key={item.tier} className="rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2">
-            <span className="font-mono font-semibold text-ink">{item.tier}</span>
-            <p className="mt-0.5 text-ink-muted">{item.desc}</p>
+          <div key={item.tier} className={`rounded-[var(--radius-control)] border px-3 py-2 ${item.cls}`}>
+            <span className="font-mono font-semibold">{item.tier}</span>
+            <p className="mt-0.5 text-ink-secondary">{item.desc}</p>
           </div>
         ))}
       </div>
@@ -121,8 +121,22 @@ export function PermissionsView() {
                 {grant.diff_preview ? (
                   <div>
                     <p className="mb-1 text-xs font-medium text-ink-secondary">Observed diff preview</p>
-                    <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-ink">
-                      {grant.diff_preview}
+                    <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-line bg-canvas p-3 font-mono text-xs leading-relaxed">
+                      {grant.diff_preview.split('\n').map((line, i) => {
+                        const cls =
+                          line.startsWith('+') && !line.startsWith('+++')
+                            ? 'text-ok bg-ok-soft/30'
+                            : line.startsWith('-') && !line.startsWith('---')
+                              ? 'text-danger bg-danger-soft/30'
+                              : line.startsWith('@@')
+                                ? 'text-accent'
+                                : 'text-ink-secondary';
+                        return (
+                          <div key={i} className={`px-1 ${cls}`}>
+                            {line || ' '}
+                          </div>
+                        );
+                      })}
                     </pre>
                   </div>
                 ) : null}

@@ -1,4 +1,4 @@
-import { Mic, MicOff, Send, Square, Volume2, VolumeX } from 'lucide-react';
+import { ChevronRight, Mic, MicOff, Send, Square, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useJarvis } from '../../context/JarvisContext';
 import type { VoiceState } from '../../types/jarvis';
@@ -121,25 +121,29 @@ export function VoiceView() {
           className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent/50"
         >
           {muted ? <VolumeX className="h-4 w-4 text-warn" aria-hidden="true" /> : <Volume2 className="h-4 w-4 text-ok" aria-hidden="true" />}
-          {muted ? 'TTS muted' : 'Local TTS ready'}
+          {muted ? 'Unmute TTS' : 'Mute TTS'}
         </button>
       </div>
 
       {/* Pipeline state strip */}
-      <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-panel)] border border-line bg-surface p-3" aria-label="Voice pipeline state">
-        {STATE_ORDER.map((s) => (
-          <StatusBadge
-            key={s}
-            tone={voiceState === s ? (s === 'LISTENING' ? 'danger' : 'accent') : 'neutral'}
-            icon={voiceState === s && (s === 'TRANSCRIBING' || s === 'PROCESSING') ? 'loading' : undefined}
-            label={s}
-          />
+      <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-panel)] border border-line bg-surface p-3" aria-label="Voice pipeline state">
+        {STATE_ORDER.map((s, idx) => (
+          <span key={s} className="inline-flex items-center gap-1.5">
+            <StatusBadge
+              tone={voiceState === s ? (s === 'LISTENING' ? 'danger' : 'accent') : 'neutral'}
+              icon={voiceState === s && (s === 'TRANSCRIBING' || s === 'PROCESSING') ? 'loading' : undefined}
+              label={s}
+            />
+            {idx < STATE_ORDER.length - 1 ? (
+              <ChevronRight className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+            ) : null}
+          </span>
         ))}
       </div>
 
       {/* Tactile Push-to-Talk console */}
-      <section className="flex flex-col items-center rounded-[var(--radius-panel)] border border-line bg-surface px-6 py-10 text-center">
-        <div className="relative flex h-40 w-40 items-center justify-center">
+      <section className="flex flex-col items-center rounded-[var(--radius-panel)] border border-line bg-surface px-6 py-6 text-center">
+        <div className="relative flex h-32 w-32 items-center justify-center">
           {isListening ? (
             <span
               className="animate-voice-ring absolute inset-0 rounded-full border-2 border-danger/60 bg-danger-soft/40"
@@ -151,7 +155,7 @@ export function VoiceView() {
             disabled={isBusy || isEmergencyStopped}
             onClick={() => (isListening ? stopCaptureAndTranscribe() : startCapture())}
             aria-label={isListening ? 'Stop listening and transcribe' : 'Start push-to-talk listening'}
-            className={`relative z-10 flex h-28 w-28 flex-col items-center justify-center rounded-full border-2 transition-colors ${
+            className={`relative z-10 flex h-24 w-24 flex-col items-center justify-center rounded-full border-2 transition-colors ${
               isListening
                 ? 'border-danger bg-danger text-white'
                 : 'border-accent/60 bg-accent-soft text-accent hover:bg-accent hover:text-canvas'
@@ -183,11 +187,12 @@ export function VoiceView() {
           <span>PTT key: <kbd className="rounded border border-line-strong bg-raised px-1.5 py-0.5 font-mono text-[11px]">{pttKey}</kbd></span>
         </div>
 
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
           <button
             type="button"
+            disabled={voiceState === 'IDLE'}
             onClick={handleStopAll}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-danger/40 bg-danger-soft px-3.5 py-1.5 text-xs font-medium text-danger hover:bg-danger hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-danger/40 bg-danger-soft px-3.5 py-1.5 text-xs font-medium text-danger hover:bg-danger hover:text-white disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
           >
             <Square className="h-3.5 w-3.5" aria-hidden="true" />
             Stop audio
@@ -234,7 +239,7 @@ export function VoiceView() {
             type="button"
             disabled={!transcript.trim() || isBusy || isEmergencyStopped}
             onClick={() => void handleDispatchTranscript()}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
             Send transcript

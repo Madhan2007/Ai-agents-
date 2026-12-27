@@ -18,15 +18,17 @@ export function TaskHistoryView() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        t.request_ref.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q) ||
-        t.route.toLowerCase().includes(q)
-      );
-    });
+    return [...tasks]
+      .filter((t) => {
+        if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
+        if (!q) return true;
+        return (
+          t.request_ref.toLowerCase().includes(q) ||
+          t.id.toLowerCase().includes(q) ||
+          t.route.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
   }, [tasks, query, statusFilter]);
 
   const selected = filtered.find((t) => t.id === selectedId) ?? filtered[0] ?? null;
@@ -103,7 +105,9 @@ export function TaskHistoryView() {
                     <tr
                       key={task.id}
                       onClick={() => setSelectedId(task.id)}
-                      className={`cursor-pointer transition-colors ${isSel ? 'bg-accent-soft/50' : 'hover:bg-raised/60'}`}
+                      className={`cursor-pointer border-l-2 transition-colors ${
+                        isSel ? 'border-l-accent bg-accent-soft/60' : 'border-l-transparent hover:bg-raised/60'
+                      }`}
                     >
                       <td className="px-4 py-3">
                         <button
@@ -171,7 +175,19 @@ export function TaskHistoryView() {
                   {selected.steps.map((s, i) => (
                     <li key={i} className="flex items-center justify-between gap-2">
                       <span className="text-ink-secondary">{s.label}</span>
-                      <span className="font-mono text-[11px] uppercase text-ink-muted">{s.status}</span>
+                      <span
+                        className={`font-mono text-[11px] uppercase ${
+                          s.status === 'done'
+                            ? 'text-ok'
+                            : s.status === 'active'
+                              ? 'text-accent'
+                              : s.status === 'denied' || s.status === 'failed' || s.status === 'cancelled'
+                                ? 'text-danger'
+                                : 'text-ink-muted'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
                     </li>
                   ))}
                 </ul>

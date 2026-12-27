@@ -56,7 +56,10 @@ describe('JARVIS Desktop UI integration & accessibility', () => {
     await user.type(input, 'status');
     await user.click(screen.getByRole('button', { name: /^Send$/i }));
 
-    expect(await screen.findByText(/Status nominal \(Test Fixtures mode\)/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/Streaming response/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Status nominal \(Test Fixtures mode\)/i)).toBeInTheDocument();
+    });
   });
 
   it('opens emergency stop dialog, halts execution, and resumes cleanly', async () => {
@@ -86,5 +89,35 @@ describe('JARVIS Desktop UI integration & accessibility', () => {
     await user.click(screen.getByRole('button', { name: /Save memory/i }));
 
     expect(await screen.findByText('Use compact table layout')).toBeInTheDocument();
+  });
+
+  it('runs setup wizard preflight checks covering all 7 required items and labels fixtures honestly', async () => {
+    const user = userEvent.setup();
+    render(<App initialClient={new FixtureBridgeClient(0)} />);
+    await user.click(await screen.findByRole('button', { name: /Setup wizard/i }));
+
+    expect(await screen.findByText(/Simulated fixture checks/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Python environment/i)).toBeInTheDocument();
+    expect(screen.getByText(/OpenCode installation/i)).toBeInTheDocument();
+    expect(screen.getByText(/Antigravity \(AGY\) installation/i)).toBeInTheDocument();
+    expect(screen.getByText(/Voice engine availability/i)).toBeInTheDocument();
+    expect(screen.getByText(/Microphone & speaker availability/i)).toBeInTheDocument();
+    expect(screen.getByText(/Local SQLite database/i)).toBeInTheDocument();
+    expect(screen.getByText(/Provider configuration/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Continue/i }));
+    expect(await screen.findByRole('heading', { level: 3, name: /Confirm security boundaries/i })).toBeInTheDocument();
+  });
+
+  it('cancels an active task from the Active task view', async () => {
+    const user = userEvent.setup();
+    render(<App initialClient={new FixtureBridgeClient(0)} />);
+    await user.click(await screen.findByRole('button', { name: /Active task/i }));
+
+    const cancelButtons = await screen.findAllByRole('button', { name: /Cancel task/i });
+    expect(cancelButtons.length).toBeGreaterThanOrEqual(1);
+    await user.click(cancelButtons[0]);
+
+    expect(await screen.findByText(/Cancellation recorded/i)).toBeInTheDocument();
   });
 });
