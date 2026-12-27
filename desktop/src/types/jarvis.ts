@@ -1,0 +1,263 @@
+/** Canonical TypeScript contracts mirroring JARVIS LLD and domain types.
+ *  No image, camera, video, or visual-screen input types are permitted.
+ */
+
+export type InputSource = 'typed' | 'voice';
+
+export type TaskStatus =
+  | 'RECEIVED'
+  | 'ROUTED'
+  | 'WAITING_INPUT'
+  | 'WAITING_APPROVAL'
+  | 'RUNNING'
+  | 'VERIFYING'
+  | 'RECONCILING'
+  | 'PAUSED_QUOTA'
+  | 'CANCELLING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export type Route = 'local' | 'opencode' | 'agy' | 'groq' | 'openrouter' | 'gemini';
+
+export type PolicyTier = 'R0' | 'R1' | 'R2' | 'R3' | 'UNKNOWN';
+
+export type CommandStatus =
+  | 'RECEIVED'
+  | 'OK'
+  | 'AMBIGUOUS'
+  | 'DENIED'
+  | 'UNSUPPORTED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export type VoiceState =
+  | 'IDLE'
+  | 'LISTENING'
+  | 'TRANSCRIBING'
+  | 'REVIEW'
+  | 'PROCESSING'
+  | 'SPEAKING'
+  | 'STOPPING'
+  | 'ERROR';
+
+export type BridgeMode = 'fixtures' | 'live' | 'offline';
+
+export type ViewId =
+  | 'chat'
+  | 'voice'
+  | 'active-task'
+  | 'history'
+  | 'permissions'
+  | 'memory'
+  | 'logs'
+  | 'engines'
+  | 'quota'
+  | 'settings'
+  | 'wizard';
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  route: Route;
+  status: CommandStatus;
+  source: InputSource;
+  timestamp: string;
+  task_id?: string;
+  elapsed_ms?: number;
+  fixture?: boolean;
+}
+
+export interface TaskStep {
+  label: string;
+  status: 'pending' | 'active' | 'done' | 'failed' | 'denied' | 'cancelled';
+  timestamp?: string;
+  detail?: string;
+}
+
+export interface TaskRecord {
+  id: string;
+  session_id: string;
+  request_ref: string;
+  source: InputSource;
+  status: TaskStatus;
+  route: Route;
+  policy_tier: PolicyTier;
+  priority: number;
+  outcome: string | null;
+  created_at: string;
+  updated_at: string;
+  version: number;
+  steps: TaskStep[];
+  elapsed_ms?: number;
+  summary?: string;
+  fixture?: boolean;
+}
+
+export type MemoryKind = 'note' | 'preference' | 'instruction' | 'context';
+export type MemorySensitivity = 'public' | 'internal' | 'sensitive';
+export type MemoryTrust = 'high' | 'medium' | 'low';
+
+export interface MemoryRecord {
+  id: string;
+  kind: MemoryKind;
+  content: string;
+  provenance: string;
+  trust: MemoryTrust;
+  sensitivity: MemorySensitivity;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+}
+
+export interface ApprovalGrant {
+  grant_id: string;
+  task_id: string;
+  effect_id: string;
+  tool_id: string;
+  policy_tier: PolicyTier;
+  target: string;
+  args_preview: string;
+  args_hash: string;
+  diff_preview?: string;
+  scope: string;
+  consequence: string;
+  expiry: string;
+  decision: 'pending' | 'approve' | 'deny';
+  consumed_at: string | null;
+  created_at: string;
+}
+
+export interface EngineStatus {
+  id: 'opencode' | 'agy';
+  name: string;
+  role: 'primary' | 'backup';
+  enabled: boolean;
+  status: 'ready' | 'degraded' | 'offline' | 'busy' | 'cooldown';
+  version: string;
+  model_allowlist: string[];
+  sandbox_verified: boolean;
+  capabilities: string[];
+  session_id: string | null;
+  last_probe_at: string | null;
+  note: string;
+}
+
+export interface QuotaProvider {
+  provider: 'groq' | 'openrouter' | 'gemini';
+  label: string;
+  order: number;
+  enabled: boolean;
+  status: 'healthy' | 'cooldown' | 'exhausted' | 'disabled' | 'unknown';
+  usage_certainty: 'actual' | 'estimated' | 'unknown';
+  rpm_used: number;
+  rpm_limit: number | null;
+  tpm_used: number;
+  tpm_limit: number | null;
+  rpd_used: number;
+  rpd_limit: number | null;
+  reserve_margin_percent: number;
+  cooldown_until: string | null;
+  paid_fallback_blocked: boolean;
+  note: string;
+}
+
+export type LogCategory = 'system' | 'task' | 'security' | 'memory' | 'voice' | 'quota' | 'settings';
+export type LogLevel = 'info' | 'warning' | 'error';
+
+export interface ActivityLog {
+  id: string;
+  timestamp: string;
+  category: LogCategory;
+  level: LogLevel;
+  event: string;
+  task_id: string | null;
+  detail: Record<string, string | number | boolean | null>;
+}
+
+export interface AppSettings {
+  bridge_mode: BridgeMode;
+  bridge_url: string;
+  audio_device: string;
+  tts_voice: string;
+  tts_speed: number;
+  voice_language: string;
+  voice_muted: boolean;
+  push_to_talk_key: string;
+  retention_days: number;
+  auxiliary_enabled: boolean;
+  paid_overage_consent: boolean;
+  paid_budget_usd: number;
+  default_policy_tier: PolicyTier;
+  opencode_enabled: boolean;
+  agy_backup_enabled: boolean;
+  reserve_margin_percent: number;
+  wizard_completed: boolean;
+  workspace_path: string;
+}
+
+export interface BridgeHealth {
+  ok: boolean;
+  mode: BridgeMode;
+  backend_loaded: boolean;
+  sqlite_connected: boolean;
+  emergency_stopped: boolean;
+  stop_reason: string | null;
+  timestamp: string;
+  excluded_inputs: string[];
+}
+
+export interface EmergencyStopResult {
+  stopped: boolean;
+  reason: string;
+  stopped_at: string;
+  cancelled_tasks: number;
+  reconciliation_required: boolean;
+}
+
+export interface JarvisSnapshot {
+  health: BridgeHealth;
+  messages: ChatMessage[];
+  tasks: TaskRecord[];
+  memories: MemoryRecord[];
+  approvals: ApprovalGrant[];
+  engines: EngineStatus[];
+  quotas: QuotaProvider[];
+  logs: ActivityLog[];
+  settings: AppSettings;
+}
+
+export interface ChatDispatchResult {
+  user_message?: ChatMessage;
+  message: ChatMessage;
+  task: TaskRecord | null;
+}
+
+export interface CreateMemoryInput {
+  kind: MemoryKind;
+  content: string;
+  sensitivity: MemorySensitivity;
+  expires_at?: string | null;
+}
+
+export interface UpdateMemoryInput {
+  content?: string;
+  sensitivity?: MemorySensitivity;
+  expires_at?: string | null;
+}
+
+export interface JarvisBridgeClient {
+  readonly mode: BridgeMode;
+  getHealth(): Promise<BridgeHealth>;
+  getSnapshot(): Promise<JarvisSnapshot>;
+  sendChat(text: string, source: InputSource): Promise<ChatDispatchResult>;
+  createMemory(input: CreateMemoryInput): Promise<MemoryRecord>;
+  updateMemory(id: string, input: UpdateMemoryInput): Promise<MemoryRecord>;
+  deleteMemory(id: string): Promise<void>;
+  decideApproval(grantId: string, decision: 'approve' | 'deny'): Promise<ApprovalGrant>;
+  cancelTask(taskId: string): Promise<TaskRecord>;
+  updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  emergencyStop(reason: string): Promise<EmergencyStopResult>;
+  resumeSystem(): Promise<void>;
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capability set for JARVIS local desktop UI (no shell plugin, no unrestricted filesystem, no camera/video permissions).",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
