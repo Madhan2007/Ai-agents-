@@ -105,6 +105,11 @@ class QuotaState:
     def is_exhausted(self) -> bool:
         return self.reserved >= self.ceiling
 
+    def release(self, amount: float) -> None:
+        """Release a previous reservation."""
+        self.reserved = max(0.0, self.reserved - amount)
+        self.release_count += 1
+
 
 @dataclass
 class QuotaRecord:

@@ -50,6 +50,7 @@ def test_imports():
             print(f'  [FAIL] {name}: {e}')
     
     assert passes == len(modules), f'{passes}/{len(modules)} imports passed'
+    pass_count += passes
     print(f'  [PASS] {passes}/{len(modules)} module imports')
 
 
@@ -308,7 +309,8 @@ def run_all_tests():
     print(f'FINAL RESULTS: {pass_count} passed, {fail_count} failed')
     print(f'Total: {pass_count + fail_count}')
     if fail_count == 0:
-        print('  ALL 57 TESTS PASS - 100%')
+        total = pass_count + fail_count
+        print(f'  ALL {total} TESTS PASS - 100%')
     else:
         print('  SOME TESTS FAILED')
     print(f'{"="*60}')

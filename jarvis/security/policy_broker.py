@@ -177,6 +177,10 @@ class ApprovalManager:
             self.audit_logger.log_approval(grant_id, task_id, grant.effect_id, self.tier, "replayed", False)
             self._consumed.add(grant_id)
             return False, "Grant already consumed (replay prevented)"
+        # Enforce task_id binding: a grant can only be consumed by its associated task
+        if grant.task_id != TaskID(task_id):
+            self.audit_logger.log_approval(grant_id, task_id, grant.effect_id, self.tier, "task_mismatch", False)
+            return False, "Grant task_id mismatch: grant bound to different task"
         grant.decision = "approved"
         grant.consumed_at = time.time()
         self._consumed.add(grant_id)
