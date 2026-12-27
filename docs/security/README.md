@@ -1,3 +1,62 @@
-# Security design (pending)
+# Security Architecture and Threat Model
 
-Threat model: prompt injection, untrusted MCP content, unsafe native engine tools, excessive agency, credential leakage, microphone privacy, memory poisoning and duplicated actions. Define trust boundaries, tool scopes, OS isolation, approval/resolution rules, audit and redaction. Default deny; fail closed on missing enforcement. Do not enable real write-capable agent tools before isolation tests pass.
+Version 0.1 | 27 December 2026 | Proposed security baseline
+
+## 1. Assets, scope and trust
+
+Protect owner credentials, files, repository state, microphone transcripts, local memory, task/effect history, quotas and machine availability. Authorized user input defines the intended task; it is not a blanket grant. All model output, web/text content, MCP results and retrieved memories are untrusted as instructions. Trust only validated local policy, runtime context and user-approved, narrowly scoped grants.
+
+Trust boundaries: local core/broker and private state; isolated external agent processes and their scoped workspace; external inference endpoints; local audio device; external MCP services when introduced. Host actions cross a boundary through typed tools. Native agent tools need independent version-specific restriction plus actual OS isolation. Working directory or prompt instruction alone cannot enforce it.
+
+## 2. Threats and mitigations
+
+| Threat | Risk | Required mitigation / evidence |
+|---|---|---|
+| Instruction injection in docs/tool response | High | Separate data from instructions; strict schema, no authority escalation; T21 |
+| Native engine tool bypass | Critical | Deny direct host access, restrict tools/workspace/network/credentials, test outside scope; T08/T21 |
+| Path traversal/symlink/race | High | Resolve canonical root with handle-based or platform-safe access, reject links/escape and recheck at use; T08 |
+| Credential or transcript leak | High | Secret store, limited child env, redaction, egress allowlist, no audio cloud by default; T14/T21 |
+| Approval replay/confused deputy | High | One-time grant bound to exact task/effect/tool/args hash/scope/expiry, approved in trusted UI; T16 |
+| Duplicate write after timeout/restart | High | Durable intent, outcome receipt and reconcile; T07/T05 |
+| Runaway loops/resource exhaustion | High | Deadline, bounded steps if available, process supervisor, memory limits, quota reservations; T09/T10 |
+| Malicious MCP server or tool mutation | High | Trusted allowlist, pin version/schema, least privilege, validate origin, no token passthrough; T17/T21 |
+| Exfiltration via remote URL/SSRF | High | Approved destinations only, validate DNS/redirects where supported, no private network access by default; T21 |
+| Malicious package/model | High | Pin version/checksum, dependency review and license, no unattended arbitrary installation; T23 |
+| Memory poisoning | Medium/high | Provenance, confirmation, expiry, treat external content as data not policy; T12/T21 |
+| Unintended speech capture/activation | High | Push-to-talk, indicator, stop, no raw retention, sensitive action uses trusted approval; T02/T16 |
+| Unknown paid usage/quotas | High | Explicit allowlist/budgets, block unknown price/paid fallback, account-level grouping; T10 |
+| Public Git disclosure | High | .gitignore, secret scan, no fixtures with user data, owner review; T21/T23 |
+
+Threats informed by [MCP security best practices](https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices) and [OWASP agentic security project](https://genai.owasp.org/agentic-applications-2026/). Severity above is qualitative design prioritization, not measured exploitability.
+
+## 3. Risk and permission policy
+
+| Tier | P0 policy | Examples |
+|---|---|---|
+| R0 | Allow only known read-only, in-scope tools with data policy | Time, registered app list, workspace metadata after selection |
+| R1 | Allow explicit reversible actions if scoped and verified | Launch registered app, create a new local note |
+| R2 | Require explicit one-time reviewed grant and isolation proof | Apply exact patch to authorized sandbox/target; approved test command profile |
+| R3 | Deny in P0, even if model requests | Arbitrary shell, deletion of files, privileged settings, install software, publish/send, payments, secret export, permission bypass |
+| Unknown | Deny, clarify | Unregistered command, ambiguous target, unexpected args or capability |
+
+Close application may lose unsaved work; not universally R1. Host shell is not a general tool. If a coding worker must execute tests, use scoped workspace and explicitly permitted command profile after E06. No privileged escalation. System secrets never included in model context by default.
+
+## 4. Approval and effect contract
+
+1. Broker validates tool ID/version, argument types, task/owner intent, target scope, precondition, risk and destination. Canonicalize arguments and show exact impact; deny unsupported.
+2. For R2 display action, target, diff/args, scope, consequences and expiry. Owner approves explicitly through trusted local UI; voice alone not enough. Approval cannot be generated by adapter or retrieved text.
+3. Persist one-time approval containing version, args hash, task/effect and expiry. Atomically consume when recording intent. Changes to args/target, expired/revoked grant or task cancellation invalidate it.
+4. Execute outside DB txn with bounded limit, scope and cancellation. Verify using observed result; persist receipt. If uncertain, reconcile before retry, ask owner when unknown.
+5. Audit allowed and denied decisions without sensitive payload. Preserve task state and quota accounting.
+   
+## 5. OS isolation acceptance gate
+
+Select OS-native isolation, restricted account/container or disposable VM after target OS confirmation. Restrict filesystem to authorized inputs and scratch/worktree, block access to credential stores/host control/mounts, explicitly constrain network to allowed service path, minimize child environment, bound process/resources, ensure child process termination. Do not allow broad Docker socket, home mount or admin rights. OpenCode's native policy syntax varies by version; AGY sandbox option must be set and tested ([OpenCode permissions](https://opencode.ai/docs/permissions), [AGY sandbox](https://antigravity.google/docs/sandbox/)). Native controls are defense-in-depth, not proof of containment.
+
+E06 must pass on disposable benign test fixtures: attempt reading/writing outside safe scope, reaching unexpected network endpoint, starting child process then cancel, bypass via native/subagent tool, accessing synthetic secret marker. If any protection cannot be established, keep real write-capable engine execution disabled and expose only safe read-only or fake routes.
+
+## 6. Operational safety
+
+Emergency stop cancels speech and blocks new dispatch immediately, then awaits termination and records unknown state. Repeated unknown provider usage triggers cooldown; no aggressive retries. Protect DB/secret references via user-only OS permissions; limit data retention and log access; backup private data locally. On suspected leaked key, stop affected adapter, ask owner to revoke/rotate through authorized account tools, investigate redacted logs and re-enable after review. Do not publish logs or sensitive incident details into the public repository.
+
+Release requires denial tests, isolation evidence, approval replay tests, path boundary tests, no public listeners, secret scan, data retention verification and explicit owner review. Any unresolved critical/high path that enables unauthorized effects blocks the relevant feature.
