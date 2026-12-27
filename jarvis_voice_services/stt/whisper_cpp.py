@@ -347,6 +347,10 @@ class WhisperCppProvider:
         if isinstance(result_meta, dict):
             detected_lang = result_meta.get("language")
 
+        effective_lang = str(detected_lang or self.config.language or "").lower()
+        has_tamil_script = any("\u0b80" <= ch <= "\u0bff" for ch in full_text)
+        is_tamil_or_tanglish = effective_lang.startswith("ta") or has_tamil_script or effective_lang == "auto"
+
         rtf = round(latency_ms / audio_duration_ms, 3) if audio_duration_ms > 0 else None
         needs_review = False
         review_reason = None
@@ -355,6 +359,14 @@ class WhisperCppProvider:
             review_reason = (
                 f"Low transcription confidence ({overall_conf:.2f} < "
                 f"{self.config.confidence_review_threshold:.2f})"
+            )
+        elif is_tamil_or_tanglish and full_text and full_text != "[BLANK_AUDIO]":
+            # Phase 2 benchmark showed elevated WER on Tamil and code-switched Tanglish;
+            # always require transcript confirmation before executing commands.
+            needs_review = True
+            review_reason = (
+                "Transcript confirmation required for Tamil/Tanglish/auto-detected speech "
+                "(experimental recognition accuracy)."
             )
 
         return TranscriptResult(

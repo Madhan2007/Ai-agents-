@@ -157,3 +157,35 @@ def check_microphone_permission(
         can_prompt=False,
         detail=f"Unsupported platform for microphone permission inspection: {system}",
     )
+
+
+def get_first_launch_permission_guidance() -> dict:
+    """Return clear first-launch microphone setup and privacy guidance for the UI."""
+    system = platform.system()
+    if system == "Darwin":
+        steps = [
+            "Open System Settings -> Privacy & Security -> Microphone.",
+            "Enable access for your Terminal or JARVIS Desktop app.",
+            "Select a physical microphone (avoid virtual loopback devices such as Teams Audio).",
+            "Trigger push-to-talk once to confirm capture works; if denied, typed input remains active.",
+        ]
+    elif system == "Linux":
+        steps = [
+            "Ensure PipeWire or PulseAudio is running and your user is in the 'audio' group.",
+            "Select your physical input device in Settings.",
+        ]
+    else:
+        steps = [
+            "Open OS Privacy Settings -> Microphone and enable access for JARVIS Desktop.",
+            "If unavailable, continue using typed input.",
+        ]
+    return {
+        "platform": system,
+        "steps": steps,
+        "privacy_guarantees": [
+            "Push-to-talk only — no always-on listener by default.",
+            "Raw microphone audio is kept transiently in memory/tempdir and deleted immediately.",
+            "All speech recognition runs locally (whisper.cpp); zero paid or cloud speech APIs.",
+            "Voice transcripts never authorize R2/R3 destructive actions without explicit UI approval.",
+        ],
+    }
