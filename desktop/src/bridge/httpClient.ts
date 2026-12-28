@@ -14,8 +14,27 @@ import type {
   TaskRecord,
   TrayStateSnapshot,
   UpdateMemoryInput,
+  VoiceReviewRequest,
+  VoiceReviewResult,
+  VoiceSpeakRequest,
+  VoiceSpeakResult,
+  VoiceStartRequest,
+  VoiceStartResult,
   VoiceStatusContract,
+  VoiceStopResult,
 } from '../types/jarvis';
+
+export class BridgeRequestError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+
+  constructor(message: string, status: number, errorCode?: string) {
+    super(message);
+    this.name = 'BridgeRequestError';
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
 
 const LOOPBACK_URL_RE = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{2,5})?$/;
 
@@ -44,9 +63,16 @@ export class HttpBridgeClient implements JarvisBridgeClient {
     this.timeoutMs = timeoutMs;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown, skipAuth = false): Promise<T> {
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    skipAuth = false,
+    timeoutOverrideMs?: number,
+  ): Promise<T> {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), this.timeoutMs);
+    const effectiveTimeout = timeoutOverrideMs ?? this.timeoutMs;
+    const timer = window.setTimeout(() => controller.abort(), effectiveTimeout);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (!skipAuth && this.token) {
@@ -60,13 +86,19 @@ export class HttpBridgeClient implements JarvisBridgeClient {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const message = typeof json?.error === 'string' ? json.error : `Bridge returned HTTP ${res.status}`;
-        throw new Error(message);
+        const message =
+          typeof json?.error_message === 'string' && json.error_message
+            ? json.error_message
+            : typeof json?.error === 'string' && json.error
+              ? json.error
+              : `Bridge returned HTTP ${res.status}`;
+        const errorCode = typeof json?.error_code === 'string' ? json.error_code : undefined;
+        throw new BridgeRequestError(message, res.status, errorCode);
       }
       return json as T;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        throw new Error(`Local bridge timed out after ${this.timeoutMs}ms.`);
+        throw new Error(`Local bridge timed out after ${effectiveTimeout}ms.`);
       }
       throw err;
     } finally {
@@ -88,6 +120,31 @@ export class HttpBridgeClient implements JarvisBridgeClient {
 
   getVoiceStatus(): Promise<VoiceStatusContract> {
     return this.request<VoiceStatusContract>('GET', '/v1/voice/status');
+  }
+
+  startVoiceCapture(input: VoiceStartRequest = {}): Promise<VoiceStartResult> {
+    return this.request<VoiceStartResult>('POST', '/v1/voice/start', input);
+  }
+
+  stopVoiceCapture(timeoutSec = 15): Promise<VoiceStopResult> {
+    const waitMs = Math.max(this.timeoutMs, Math.round(timeoutSec * 1000) + 5000);
+    return this.request<VoiceStopResult>('POST', '/v1/voice/stop', { timeout_sec: timeoutSec }, false, waitMs);
+  }
+
+  reviewVoiceTranscript(input: VoiceReviewRequest): Promise<VoiceReviewResult> {
+    return this.request<VoiceReviewResult>('POST', '/v1/voice/review', input);
+  }
+
+  speakVoice(input: VoiceSpeakRequest): Promise<VoiceSpeakResult> {
+    return this.request<VoiceSpeakResult>('POST', '/v1/voice/speak', input);
+  }
+
+  stopVoiceSpeaking(reason = 'tts_interrupted'): Promise<VoiceStatusContract> {
+    return this.request<VoiceStatusContract>('POST', '/v1/voice/speak/stop', { reason });
+  }
+
+  cancelVoiceSession(reason = 'user_cancelled', clearReview = true): Promise<VoiceStatusContract> {
+    return this.request<VoiceStatusContract>('POST', '/v1/voice/cancel', { reason, clear_review: clearReview });
   }
 
   getTrayState(): Promise<TrayStateSnapshot> {
@@ -116,7 +173,15 @@ export class HttpBridgeClient implements JarvisBridgeClient {
       body: JSON.stringify({ text, source }),
       signal,
     });
-    if (!res.ok || !res.body) {
+    if (!res.ok) {
+      if (res.status === 404) {
+        return this.sendChat(text, source);
+      }
+      const json = await res.json().catch(() => ({}));
+      const message = typeof json?.error === 'string' ? json.error : `Bridge returned HTTP ${res.status}`;
+      throw new Error(message);
+    }
+    if (!res.body) {
       return this.sendChat(text, source);
     }
 

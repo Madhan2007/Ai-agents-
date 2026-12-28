@@ -244,6 +244,47 @@ class MemoryRepository(SQLiteRepo):
             ))
         return memories
 
+    def get(self, mem_id: str) -> Optional[Memory]:
+        sql = "SELECT id, kind, content, provenance, trust, sensitivity, created_at, updated_at, expires_at FROM memories WHERE id = ?"
+        row = self._fetchone(sql, (str(mem_id),))
+        if row is None:
+            return None
+        return Memory(
+            id=TaskID(row[0]),
+            kind=row[1],
+            content=row[2],
+            provenance=row[3],
+            trust=row[4],
+            sensitivity=row[5],
+            created_at=ISO8601(row[6]),
+            updated_at=ISO8601(row[7]),
+            expires_at=ISO8601(row[8]) if row[8] else None,
+        )
+
+    def list_all(self) -> List[Memory]:
+        sql = "SELECT id, kind, content, provenance, trust, sensitivity, created_at, updated_at, expires_at FROM memories ORDER BY created_at DESC"
+        rows = self._fetchall(sql)
+        return [
+            Memory(
+                id=TaskID(row[0]),
+                kind=row[1],
+                content=row[2],
+                provenance=row[3],
+                trust=row[4],
+                sensitivity=row[5],
+                created_at=ISO8601(row[6]),
+                updated_at=ISO8601(row[7]),
+                expires_at=ISO8601(row[8]) if row[8] else None,
+            )
+            for row in rows
+        ]
+
+    def delete(self, mem_id: str) -> bool:
+        sql = "DELETE FROM memories WHERE id = ?"
+        cur = self._execute(sql, (str(mem_id),))
+        self._commit()
+        return cur.rowcount > 0
+
 
 class PreferenceRepository(SQLiteRepo):
     """Persistence layer for Preference entities."""
@@ -369,6 +410,31 @@ class ApprovalRepository(SQLiteRepo):
                 consumed_at=ISO8601(row[7]) if row[7] else None,
             ))
         return grants
+
+    def get(self, grant_id: TaskID) -> Optional[ApprovalGrant]:
+        sql = """
+            SELECT id, task_id, effect_id, args_hash, scope, expiry,
+                   decision, consumed_at FROM approvals
+            WHERE id = ?
+        """
+        row = self._fetchone(sql, (str(grant_id),))
+        if row is None:
+            return None
+        return ApprovalGrant(
+            task_id=TaskID(row[1]),
+            grant_id=TaskID(row[0]),
+            effect_id=row[2],
+            args_hash=row[3],
+            scope=row[4],
+            expiry=ISO8601(row[5]),
+            decision=row[6],
+            consumed_at=ISO8601(row[7]) if row[7] else None,
+        )
+
+    def update_decision(self, grant_id: TaskID, decision: str, consumed_at: Optional[ISO8601] = None) -> None:
+        sql = "UPDATE approvals SET decision = ?, consumed_at = ? WHERE id = ?"
+        self._execute(sql, (decision, str(consumed_at) if consumed_at else None, str(grant_id)))
+        self._commit()
 
     def mark_consumed(self, grant_id: TaskID) -> None:
         sql = "UPDATE approvals SET consumed_at = ? WHERE id = ?"

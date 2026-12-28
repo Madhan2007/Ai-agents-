@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FixtureBridgeClient } from '../bridge/fixtureClient';
 import { HttpBridgeClient, isAllowedLoopbackUrl } from '../bridge/httpClient';
 
@@ -95,5 +95,116 @@ describe('Bridge security & fixture contract tests', () => {
     expect(events).toContain('message.delta');
     expect(events).toContain('done');
     expect(streamed).toBe(done.message.content);
+  });
+
+  describe('HttpBridgeClient error handling', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('rejects 401 from /v1/chat/stream instead of silently retrying /v1/chat', async () => {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const client = new HttpBridgeClient('http://127.0.0.1:8765', 'bad-token');
+      await expect(client.streamChat('status', 'typed', () => undefined)).rejects.toThrow(/Invalid token/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends authenticated voice controller requests and surfaces structured error_code', async () => {
+      const calls: Array<{ url: string; token: string | undefined; body: unknown }> = [];
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const parsed = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, token: headers['X-Jarvis-Token'], body: parsed });
+
+        if (url.endsWith('/v1/voice/start')) {
+          return new Response(
+            JSON.stringify({ ok: true, state: 'listening', turn_id: 't-1', microphone_active: true }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/voice/stop')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              state: 'review',
+              turn_id: 't-1',
+              transcript: { text: 'status', needs_review: true },
+              review_required: true,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/voice/review')) {
+          return new Response(
+            JSON.stringify({ ok: true, accepted: true, turn_id: 't-1', state: 'idle', edited: true }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/voice/speak')) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              state: 'error',
+              error_code: 'TTS_UNAVAILABLE',
+              error_message: 'Local TTS voice is not installed.',
+            }),
+            { status: 503 },
+          );
+        }
+        if (url.endsWith('/v1/voice/speak/stop') || url.endsWith('/v1/voice/cancel')) {
+          return new Response(
+            JSON.stringify({
+              state: 'idle',
+              muted: false,
+              language: 'en-US',
+              audio_device: 'Mic',
+              tts_voice: 'Generic',
+              push_to_talk_key: 'Space',
+              backend_connected: true,
+              voice_worker_connected: true,
+            }),
+            { status: 200 },
+          );
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const client = new HttpBridgeClient('http://127.0.0.1:8765', 'voice-secret-token');
+      const startRes = await client.startVoiceCapture({ language: 'en-US' });
+      expect(startRes.turn_id).toBe('t-1');
+
+      const stopRes = await client.stopVoiceCapture(10);
+      expect(stopRes.transcript?.text).toBe('status');
+
+      const reviewRes = await client.reviewVoiceTranscript({
+        accepted: true,
+        edited_text: 'what time is it',
+        speak_reply: false,
+      });
+      expect(reviewRes.accepted).toBe(true);
+
+      await expect(client.speakVoice({ text: 'hello' })).rejects.toMatchObject({
+        name: 'BridgeRequestError',
+        status: 503,
+        errorCode: 'TTS_UNAVAILABLE',
+        message: 'Local TTS voice is not installed.',
+      });
+
+      await client.stopVoiceSpeaking('user_stop');
+      await client.cancelVoiceSession('user_cancel', true);
+
+      expect(calls.every((c) => c.token === 'voice-secret-token')).toBe(true);
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+        '/v1/voice/start',
+        '/v1/voice/stop',
+        '/v1/voice/review',
+        '/v1/voice/speak',
+        '/v1/voice/speak/stop',
+        '/v1/voice/cancel',
+      ]);
+    });
   });
 });

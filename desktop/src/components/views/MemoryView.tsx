@@ -5,6 +5,7 @@ import type { MemoryKind, MemorySensitivity } from '../../types/jarvis';
 import { formatDateTime, isExpired } from '../../utils/format';
 import { LoadingSkeleton, StatePanel } from '../layout/EmptyState';
 import { StatusBadge } from '../layout/StatusBadge';
+import { PillNav } from '../ui/PillNav';
 
 export function MemoryView() {
   const { snapshot, loading, createMemory, updateMemory, deleteMemory, busyAction } = useJarvis();
@@ -34,20 +35,15 @@ export function MemoryView() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-7 py-2">
       <div>
-        <h2 className="text-lg font-semibold text-ink">Personal memory management</h2>
-        <p className="text-xs text-ink-secondary">
-          Owner-controlled notes, preferences, and context. External or retrieved content is tagged untrusted and never
-          grants tool permissions.
+        <h2 className="text-2xl font-semibold tracking-tight text-ink">Personal memory management</h2>
+        <p className="mt-1 max-w-[68ch] text-sm text-ink-secondary">
+          Owner-controlled notes, preferences, and context. External content is tagged untrusted and never grants tool permissions.
         </p>
       </div>
 
-      {/* Explicit add form */}
-      <form
-        onSubmit={(e) => void handleAdd(e)}
-        className="rounded-[var(--radius-panel)] border border-line bg-surface p-4 space-y-3"
-      >
+      <form onSubmit={(e) => void handleAdd(e)} className="space-y-3 rounded-2xl bg-surface/65 p-5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
             <label htmlFor="mem-content" className="block text-xs font-medium text-ink-secondary">
@@ -59,7 +55,7 @@ export function MemoryView() {
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="e.g., Default terminal is zsh; prefer compact diffs"
-              className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-accent"
+              className="mt-1 w-full rounded-xl bg-elevated px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-accent/40"
             />
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -71,7 +67,7 @@ export function MemoryView() {
                 id="mem-kind"
                 value={kind}
                 onChange={(e) => setKind(e.target.value as MemoryKind)}
-                className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-2.5 py-2 text-sm text-ink"
+                className="mt-1 w-full rounded-xl bg-elevated px-2.5 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/40"
               >
                 <option value="note">Note</option>
                 <option value="preference">Preference</option>
@@ -87,7 +83,7 @@ export function MemoryView() {
                 id="mem-sens"
                 value={sensitivity}
                 onChange={(e) => setSensitivity(e.target.value as MemorySensitivity)}
-                className="mt-1 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-2.5 py-2 text-sm text-ink"
+                className="mt-1 w-full rounded-xl bg-elevated px-2.5 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/40"
               >
                 <option value="public">Public</option>
                 <option value="internal">Internal</option>
@@ -100,32 +96,23 @@ export function MemoryView() {
           <button
             type="submit"
             disabled={!content.trim() || busyAction}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-accent px-4 py-2 text-xs font-semibold text-canvas hover:bg-accent-hover disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-raised disabled:text-ink-muted"
+            className="inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-medium text-canvas hover:opacity-85 disabled:cursor-not-allowed disabled:bg-raised disabled:text-ink-muted"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Save memory
           </button>
         </div>
       </form>
 
-      {/* Kind filter */}
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter memories by kind">
-        {(['all', 'note', 'preference', 'context', 'instruction'] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={filterKind === k}
-            onClick={() => setFilterKind(k)}
-            className={`rounded-full border px-3 py-1 text-xs capitalize ${
-              filterKind === k
-                ? 'border-accent/40 bg-accent-soft text-accent font-medium'
-                : 'border-line bg-surface text-ink-secondary hover:text-ink'
-            }`}
-          >
-            {k}
-          </button>
-        ))}
-      </div>
+      <PillNav
+        ariaLabel="Filter memories by kind"
+        activeId={filterKind}
+        onSelect={setFilterKind}
+        items={(['all', 'note', 'preference', 'context', 'instruction'] as const).map((k) => ({
+          id: k,
+          label: k.charAt(0).toUpperCase() + k.slice(1),
+        }))}
+      />
 
       {memories.length === 0 ? (
         <StatePanel
@@ -134,28 +121,27 @@ export function MemoryView() {
           description="Save an explicit note or preference above. Nothing is learned silently from external sources."
         />
       ) : (
-        <ul className="space-y-3">
+        <ul className="divide-y divide-line">
           {memories.map((mem) => {
             const expired = isExpired(mem.expires_at);
             const isEditing = editingId === mem.id;
             return (
-              <li key={mem.id} className="rounded-[var(--radius-panel)] border border-line bg-surface p-4">
+              <li key={mem.id} className="py-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge tone="neutral" label={mem.kind} />
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="text-xs font-medium capitalize text-ink-secondary">{mem.kind}</span>
                     <StatusBadge
                       tone={mem.trust === 'high' ? 'ok' : mem.trust === 'medium' ? 'warn' : 'danger'}
                       icon={mem.trust === 'low' ? 'warn' : undefined}
                       label={`Trust: ${mem.trust}`}
                     />
-                    <StatusBadge
-                      tone={mem.sensitivity === 'sensitive' ? 'warn' : 'info'}
-                      label={mem.sensitivity}
-                    />
+                    <span className={`text-xs capitalize ${mem.sensitivity === 'sensitive' ? 'font-medium text-warn' : 'text-ink-muted'}`}>
+                      {mem.sensitivity}
+                    </span>
                     <span className="text-[11px] text-ink-muted">Provenance: {mem.provenance}</span>
                     {expired ? <StatusBadge tone="danger" label="Expired" /> : null}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -163,7 +149,7 @@ export function MemoryView() {
                         setEditingText(mem.content);
                       }}
                       aria-label={`Edit memory ${mem.id}`}
-                      className="rounded-[var(--radius-control)] border border-line bg-raised p-1.5 text-ink-secondary hover:text-ink"
+                      className="rounded-full p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -172,7 +158,7 @@ export function MemoryView() {
                       disabled={busyAction}
                       onClick={() => void deleteMemory(mem.id)}
                       aria-label={`Delete memory ${mem.id}`}
-                      className="rounded-[var(--radius-control)] border border-danger/30 bg-danger-soft p-1.5 text-danger hover:bg-danger hover:text-white disabled:opacity-50"
+                      className="rounded-full p-1.5 text-ink-muted hover:bg-danger-soft hover:text-danger disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -189,13 +175,13 @@ export function MemoryView() {
                       type="text"
                       value={editingText}
                       onChange={(e) => setEditingText(e.target.value)}
-                      className="w-full rounded-[var(--radius-control)] border border-accent bg-canvas px-3 py-2 text-sm text-ink"
+                      className="w-full rounded-xl bg-surface px-3.5 py-2 text-sm text-ink focus:bg-elevated focus:outline-none focus:ring-2 focus:ring-accent/40"
                     />
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink"
+                        className="rounded-full px-3.5 py-1.5 text-xs text-ink-secondary hover:bg-surface"
                       >
                         Cancel
                       </button>
@@ -203,17 +189,17 @@ export function MemoryView() {
                         type="button"
                         disabled={busyAction || !editingText.trim()}
                         onClick={() => void handleSaveEdit(mem.id)}
-                        className="rounded-[var(--radius-control)] bg-accent px-3 py-1.5 text-xs font-semibold text-canvas"
+                        className="rounded-full bg-ink px-4 py-1.5 text-xs font-medium text-canvas hover:opacity-85"
                       >
                         Save changes
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-2.5 text-sm leading-relaxed text-ink">{mem.content}</p>
+                  <p className="mt-2 max-w-[70ch] text-sm leading-relaxed text-ink">{mem.content}</p>
                 )}
 
-                <p className="mt-2 font-mono text-[11px] text-ink-muted">
+                <p className="mt-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
                   Updated {formatDateTime(mem.updated_at)}
                   {mem.expires_at ? ` · Expires ${formatDateTime(mem.expires_at)}` : ' · Manual retention'}
                 </p>

@@ -123,6 +123,24 @@ class TestAudioModule(unittest.TestCase):
         self.assertEqual(res_cancel.stopped_reason, "cancelled")
         self.assertEqual(res_cancel.pcm_bytes, b"")
 
+        # Manual stop_event mid-capture retains already-collected PCM for STT
+        slow_cap = FakeAudioCapture(chunks=[tone] * 6, audio_format=fmt, chunk_delay_sec=0.03)
+        manual_stop = threading.Event()
+        threading.Timer(0.05, manual_stop.set).start()
+        res_manual = slow_cap.capture(stop_event=manual_stop)
+        self.assertTrue(res_manual.success)
+        self.assertEqual(res_manual.stopped_reason, "manual")
+        self.assertTrue(len(res_manual.pcm_bytes) > 0)
+        self.assertTrue(res_manual.speech_detected)
+
+        # Explicit cancel() mid-capture discards already-collected PCM
+        cancel_cap = FakeAudioCapture(chunks=[tone] * 6, audio_format=fmt, chunk_delay_sec=0.03)
+        threading.Timer(0.05, cancel_cap.cancel).start()
+        res_explicit_cancel = cancel_cap.capture()
+        self.assertFalse(res_explicit_cancel.success)
+        self.assertEqual(res_explicit_cancel.stopped_reason, "cancelled")
+        self.assertEqual(res_explicit_cancel.pcm_bytes, b"")
+
         # Missing microphone on FFmpegAudioCapture
         empty_mgr = AudioDeviceManager(device_provider=lambda: [])
         ff = FFmpegAudioCapture(config=AudioConfig(), device_manager=empty_mgr)

@@ -32,8 +32,9 @@ from ..desktop.hotkeys import GlobalHotkeyService
 from ..desktop.notifications import DesktopNotificationService
 from ..desktop.system_info import detect_hardware_profile, evaluate_hardware_compatibility
 from ..desktop.tray import SystemTrayService
-from ..stt.base import get_model_setup_statuses
+from ..stt.base import find_local_whisper_model, get_model_setup_statuses
 from ..stt.evaluator import evaluate_stt_options, evaluate_tamil_tanglish_readiness
+from ..stt.integrity import verify_model_integrity
 
 
 class DiagnosticsService:
@@ -75,17 +76,47 @@ class DiagnosticsService:
             probe_backend=probe_microphone,
             device_id=self.config.audio.input_device_id or (default_in.device_id if default_in else None),
         )
+        from ..contracts import STTBackendType
+
         models = tuple(get_model_setup_statuses(self.config.stt))
         voices = tuple(self.tts_provider.list_voices()) if self.tts_provider else ()
 
         any_model_installed = any(m.installed for m in models)
+        configured_model_id = self.config.stt.model_id
+        configured_whisper_entry = next(
+            (
+                m for m in models
+                if m.backend == STTBackendType.WHISPER_CPP and m.model_id == configured_model_id
+            ),
+            None,
+        )
+        configured_model_installed = bool(
+            configured_whisper_entry.installed
+            if configured_whisper_entry is not None
+            else (
+                find_local_whisper_model(configured_model_id, explicit_path=self.config.stt.model_path)
+                is not None
+            )
+        )
+        configured_model_integrity = (
+            verify_model_integrity(
+                configured_model_id,
+                explicit_path=self.config.stt.model_path,
+                compute_hash=False,
+            )
+            if configured_model_installed
+            else None
+        )
+        if configured_model_integrity is not None and not configured_model_integrity.ok:
+            configured_model_installed = False
+
         stt_runtime_present = bool(self.stt_provider.is_available()) if self.stt_provider else False
         if self.stt_provider is not None and self.stt_provider.backend_name == "whisper_cpp":
-            stt_available = stt_runtime_present and (self.stt_provider.is_loaded or any_model_installed)
+            stt_available = stt_runtime_present and (self.stt_provider.is_loaded or configured_model_installed)
         elif self.stt_provider is not None:
             stt_available = stt_runtime_present
         else:
-            stt_available = any_model_installed
+            stt_available = bool(hardware.available_binaries.get("whisper-cli")) and configured_model_installed
 
         tts_available = bool(self.tts_provider.is_available()) if self.tts_provider else bool(
             hardware.available_binaries.get("say") or hardware.available_binaries.get("espeak-ng")
@@ -96,14 +127,30 @@ class DiagnosticsService:
         if not input_available:
             blockers.append("No microphone input device detected.")
         if not stt_available:
-            if stt_runtime_present and not any_model_installed:
+            if configured_model_integrity is not None and not configured_model_integrity.ok:
                 blockers.append(
-                    f"STT runtime present ({self.stt_provider.backend_name}), "
-                    f"but model '{self.config.stt.model_id}' is not downloaded yet."
+                    configured_model_integrity.error
+                    or f"Configured STT model '{configured_model_id}' failed integrity check ({configured_model_integrity.status})."
                 )
-            elif self.stt_provider is None and hardware.available_binaries.get("whisper-cli") and not any_model_installed:
+            elif stt_runtime_present and not configured_model_installed:
+                if self.stt_provider is not None and self.stt_provider.backend_name == "whisper_cpp":
+                    blockers.append(
+                        f"STT runtime present ({self.stt_provider.backend_name}), "
+                        f"but configured model '{configured_model_id}' is not installed."
+                    )
+                elif not any_model_installed:
+                    blockers.append(
+                        f"STT runtime present ({self.stt_provider.backend_name}), "
+                        f"but model '{configured_model_id}' is not downloaded yet."
+                    )
+                else:
+                    blockers.append(
+                        f"STT runtime present ({self.stt_provider.backend_name}), "
+                        f"but configured model '{configured_model_id}' is not installed."
+                    )
+            elif self.stt_provider is None and hardware.available_binaries.get("whisper-cli") and not configured_model_installed:
                 blockers.append(
-                    f"whisper-cli installed, but model '{self.config.stt.model_id}' is not downloaded yet."
+                    f"whisper-cli installed, but configured model '{configured_model_id}' is not downloaded yet."
                 )
             else:
                 blockers.append("No local STT runtime available.")

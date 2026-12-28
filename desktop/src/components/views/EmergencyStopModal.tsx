@@ -8,11 +8,14 @@ export function EmergencyStopModal() {
     stopModalOpen,
     setStopModalOpen,
     isEmergencyStopped,
+    stopFailure,
     lastStopResult,
+    connectionState,
     triggerEmergencyStop,
     resumeFromStop,
     busyAction,
   } = useJarvis();
+  const canResume = connectionState === 'connected' || connectionState === 'fixtures';
   const [reason, setReason] = useState('Manual stop from desktop console');
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -30,29 +33,27 @@ export function EmergencyStopModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="stop-dialog-title"
     >
-      <div className="w-full max-w-lg rounded-[var(--radius-panel)] border border-danger/50 bg-surface p-6">
+      <div className="w-full max-w-md rounded-2xl bg-elevated p-6 shadow-[0_20px_60px_rgba(0,0,0,0.16)] ring-1 ring-black/[0.06]">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-full border border-danger/40 bg-danger-soft text-danger">
-              <OctagonX className="h-5 w-5" aria-hidden="true" />
-            </span>
+            <OctagonX className="h-5 w-5 shrink-0 text-danger" aria-hidden="true" />
             <div>
               <h2 id="stop-dialog-title" className="text-base font-semibold text-ink">
                 {isEmergencyStopped ? 'Emergency stop active' : 'Emergency stop & cancel'}
               </h2>
-              <p className="text-xs text-ink-muted">Halts speech, cancels active tasks, invalidates pending grants.</p>
+              <p className="text-xs text-ink-secondary">Halts speech, cancels active tasks, invalidates pending grants.</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setStopModalOpen(false)}
             aria-label="Close stop dialog"
-            className="rounded-[var(--radius-control)] p-1 text-ink-secondary hover:bg-raised hover:text-ink"
+            className="rounded-full p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -60,13 +61,17 @@ export function EmergencyStopModal() {
 
         {isEmergencyStopped ? (
           <div className="mt-5 space-y-4">
-            <div className="rounded-[var(--radius-control)] border border-danger/30 bg-danger-soft/60 p-3.5 text-sm text-ink">
-              <p className="font-medium text-danger">Execution halted</p>
+            <div className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-ink">
+              <p className="font-medium text-danger">
+                {lastStopResult?.reconciliation_required || stopFailure
+                  ? 'Stop latched — reconciliation required'
+                  : 'Execution halted'}
+              </p>
               {lastStopResult ? (
                 <dl className="mt-2 space-y-1 text-xs text-ink-secondary">
                   <div className="flex justify-between">
                     <dt>Stopped at</dt>
-                    <dd className="font-mono">{formatTime(lastStopResult.stopped_at)}</dd>
+                    <dd className="font-mono tabular-nums">{formatTime(lastStopResult.stopped_at)}</dd>
                   </div>
                   <div className="flex justify-between">
                     <dt>Tasks cancelled</dt>
@@ -74,7 +79,9 @@ export function EmergencyStopModal() {
                   </div>
                   <div className="flex justify-between">
                     <dt>Reconciliation required</dt>
-                    <dd>{lastStopResult.reconciliation_required ? 'Yes' : 'No'}</dd>
+                    <dd className={lastStopResult.reconciliation_required ? 'font-semibold text-warn' : ''}>
+                      {lastStopResult.reconciliation_required ? 'Yes' : 'No'}
+                    </dd>
                   </div>
                 </dl>
               ) : (
@@ -82,6 +89,16 @@ export function EmergencyStopModal() {
                   No new tasks or tool calls can run until you explicitly resume.
                 </p>
               )}
+              {stopFailure || lastStopResult?.error ? (
+                <p role="alert" className="mt-2 text-xs font-medium text-danger">
+                  {stopFailure ?? lastStopResult?.error}
+                </p>
+              ) : null}
+              {!canResume ? (
+                <p className="mt-2 text-xs text-warn">
+                  Bridge disconnected. Reconnect to the live bridge before explicitly resuming.
+                </p>
+              ) : null}
             </div>
 
             <div className="flex justify-end gap-2">
@@ -89,24 +106,24 @@ export function EmergencyStopModal() {
                 ref={cancelBtnRef}
                 type="button"
                 onClick={() => setStopModalOpen(false)}
-                className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3.5 py-2 text-sm text-ink hover:bg-elevated"
+                className="rounded-full px-4 py-2 text-xs font-medium text-ink-secondary hover:bg-surface hover:text-ink"
               >
                 Keep stopped
               </button>
               <button
                 type="button"
-                disabled={busyAction}
+                disabled={busyAction || !canResume}
                 onClick={() => void resumeFromStop()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ok px-4 py-2 text-sm font-semibold text-canvas hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full bg-ok px-5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <Play className="h-4 w-4" aria-hidden="true" />
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 Resume safe mode
               </button>
             </div>
           </div>
         ) : (
           <div className="mt-5 space-y-4">
-            <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-warn/30 bg-warn-soft/60 p-3 text-xs text-warn">
+            <div className="flex items-start gap-2 rounded-xl bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
                 In-flight host effects that cannot be verified as stopped will enter reconciliation before any retry.
@@ -123,7 +140,7 @@ export function EmergencyStopModal() {
                 type="text"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                className="mt-1.5 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 py-2 text-sm text-ink focus:border-accent"
+                className="mt-1.5 w-full rounded-xl bg-surface px-3.5 py-2.5 text-sm text-ink focus:bg-elevated focus:outline-none focus:ring-2 focus:ring-accent/40"
               />
             </div>
 
@@ -132,7 +149,7 @@ export function EmergencyStopModal() {
                 ref={cancelBtnRef}
                 type="button"
                 onClick={() => setStopModalOpen(false)}
-                className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3.5 py-2 text-sm text-ink hover:bg-elevated"
+                className="rounded-full px-4 py-2 text-xs font-medium text-ink-secondary hover:bg-surface hover:text-ink"
               >
                 Cancel
               </button>
@@ -140,9 +157,9 @@ export function EmergencyStopModal() {
                 type="button"
                 disabled={busyAction}
                 onClick={() => void triggerEmergencyStop(reason.trim() || 'Emergency stop triggered')}
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-danger px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full bg-danger px-5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
-                <OctagonX className="h-4 w-4" aria-hidden="true" />
+                <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
                 Stop everything now
               </button>
             </div>

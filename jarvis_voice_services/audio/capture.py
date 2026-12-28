@@ -250,8 +250,11 @@ class FFmpegAudioCapture:
             assert proc.stdout is not None
             while True:
                 elapsed = time.monotonic() - started
-                if self._is_cancelled(stop_event):
+                if self._cancel_event.is_set():
                     stopped_reason = "cancelled"
+                    break
+                if stop_event is not None and stop_event.is_set():
+                    stopped_reason = "manual" if collected else "cancelled"
                     break
                 if elapsed >= max_duration_sec:
                     stopped_reason = "timeout"
@@ -422,8 +425,11 @@ class SoundDeviceAudioCapture:
             ) as stream:
                 while True:
                     elapsed = time.monotonic() - started
-                    if self._cancel_event.is_set() or (stop_event is not None and stop_event.is_set()):
+                    if self._cancel_event.is_set():
                         stopped_reason = "cancelled"
+                        break
+                    if stop_event is not None and stop_event.is_set():
+                        stopped_reason = "manual" if collected else "cancelled"
                         break
                     if elapsed >= max_duration_sec:
                         stopped_reason = "timeout"
@@ -545,8 +551,11 @@ class FakeAudioCapture:
         elapsed_ms = 0.0
 
         for seq, raw in enumerate(self.chunks):
-            if self._cancel_event.is_set() or (stop_event is not None and stop_event.is_set()):
+            if self._cancel_event.is_set():
                 stopped_reason = "cancelled"
+                break
+            if stop_event is not None and stop_event.is_set():
+                stopped_reason = "manual" if collected else "cancelled"
                 break
             if elapsed_ms >= max_duration_sec * 1000.0:
                 stopped_reason = "timeout"

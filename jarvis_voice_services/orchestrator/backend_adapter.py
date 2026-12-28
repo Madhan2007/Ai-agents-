@@ -96,6 +96,7 @@ class JarvisCoreBackendAdapter:
         self._orchestrator: Any = None
         self._cli_helpers: Optional[tuple] = None
         self._mode = "uninitialized"
+        self._init_error: Optional[str] = None
         self._init_backend()
 
     def _init_backend(self) -> None:
@@ -105,6 +106,7 @@ class JarvisCoreBackendAdapter:
             self._mode = "orchestrator_g4"
             return
         except Exception as exc:
+            self._init_error = f"JARVISOrchestratorG4 unavailable: {exc}"
             logger.info("JARVISOrchestratorG4 unavailable (%s); falling back to jarvis.cli helpers.", exc)
 
         try:
@@ -112,6 +114,11 @@ class JarvisCoreBackendAdapter:
             self._cli_helpers = (match_intent_anchored, extract_args, determine_route_anchored, REQUIRED_ARGS)
             self._mode = "cli_deterministic"
         except Exception as exc:
+            self._init_error = (
+                f"{self._init_error}; jarvis.cli unavailable: {exc}"
+                if self._init_error
+                else f"jarvis.cli unavailable: {exc}"
+            )
             logger.warning("JARVIS CLI helpers unavailable: %s", exc)
             self._mode = "unavailable"
 
@@ -122,15 +129,31 @@ class JarvisCoreBackendAdapter:
             try:
                 outcome = await self._orchestrator.process_request_g4(request.text)
                 elapsed_ms = float(outcome.get("execution_time_ms", (time.monotonic() - start) * 1000.0))
+                output_text = str(outcome.get("output", ""))
+                succeeded = bool(outcome.get("success", False))
+                explicit_error = outcome.get("error") or outcome.get("error_message")
+                is_system_error = not succeeded and (
+                    bool(explicit_error) or output_text.startswith("System error:")
+                )
+                if succeeded:
+                    status = "OK"
+                    error_msg = None
+                elif is_system_error:
+                    status = "FAILED"
+                    error_msg = str(explicit_error or output_text)
+                else:
+                    status = str(outcome.get("status") or "UNSUPPORTED")
+                    error_msg = None
                 return CoreResponse(
-                    success=bool(outcome.get("success", False)),
+                    success=succeeded,
                     task_id=request.task_id,
-                    response_text=str(outcome.get("output", "")),
+                    response_text=output_text,
                     route=str(outcome.get("route", "local")),
                     intent=str(outcome.get("intent", "NONE")),
-                    status="OK" if outcome.get("success") else "UNSUPPORTED",
+                    status=status,
                     execution_time_ms=round(elapsed_ms, 2),
                     requires_approval=bool(outcome.get("requires_approval", False)),
+                    error_message=error_msg,
                 )
             except Exception as exc:
                 logger.warning("Orchestrator call failed: %s", exc)
@@ -211,4 +234,5 @@ class JarvisCoreBackendAdapter:
             "backend": "jarvis_core",
             "mode": self._mode,
             "connected": self._mode != "unavailable",
+            "init_error": self._init_error,
         }

@@ -14,7 +14,14 @@ import type {
   TaskRecord,
   TrayStateSnapshot,
   UpdateMemoryInput,
+  VoiceReviewRequest,
+  VoiceReviewResult,
+  VoiceSpeakRequest,
+  VoiceSpeakResult,
+  VoiceStartRequest,
+  VoiceStartResult,
   VoiceStatusContract,
+  VoiceStopResult,
 } from '../types/jarvis';
 import { createInitialFixtureSnapshot } from './fixtures';
 
@@ -35,6 +42,17 @@ export class FixtureBridgeClient implements JarvisBridgeClient {
   readonly mode = 'fixtures' as const;
   private state: JarvisSnapshot;
   private simulatedLatencyMs: number;
+  private fixtureVoiceTurnId: string | null = null;
+  private fixtureVoiceState = 'idle';
+  private fixturePendingTranscript: string | null = null;
+  private fixtureSampleIdx = 0;
+
+  private static readonly SAMPLE_UTTERANCES = [
+    'what time is it',
+    'status',
+    'remember Test Tamil and English voice benchmarks',
+    'delete temp files',
+  ];
 
   constructor(simulatedLatencyMs = 60) {
     this.state = createInitialFixtureSnapshot();
@@ -143,15 +161,135 @@ export class FixtureBridgeClient implements JarvisBridgeClient {
   async getVoiceStatus(): Promise<VoiceStatusContract> {
     await delay(this.simulatedLatencyMs);
     return {
-      state: 'idle',
+      state: this.fixtureVoiceState,
       muted: this.state.settings.voice_muted,
+      emergency_stopped: this.state.health.emergency_stopped,
       language: this.state.settings.voice_language,
       audio_device: this.state.settings.audio_device,
       tts_voice: this.state.settings.tts_voice,
       push_to_talk_key: this.state.settings.push_to_talk_key,
       backend_connected: false,
-      note: 'Fixture mode — simulated voice status only.',
+      voice_worker_connected: false,
+      microphone_active: this.fixtureVoiceState === 'listening',
+      stt_ready: false,
+      tts_ready: false,
+      capture_ready: false,
+      text_fallback_ready: true,
+      pending_transcript: this.fixturePendingTranscript,
+      review_required: this.fixturePendingTranscript !== null,
+      turn_id: this.fixtureVoiceTurnId,
+      excluded_inputs: ['image', 'camera', 'video', 'visual-screen'],
+      note: 'Fixture mode — simulated voice preview only (not live hardware).',
     };
+  }
+
+  async startVoiceCapture(_input: VoiceStartRequest = {}): Promise<VoiceStartResult> {
+    await delay(this.simulatedLatencyMs);
+    if (this.state.health.emergency_stopped) {
+      return {
+        ok: false,
+        state: 'error',
+        error_code: 'EMERGENCY_STOPPED',
+        error_message: 'Emergency stop is active.',
+      };
+    }
+    if (this.fixtureVoiceState === 'listening') {
+      return {
+        ok: false,
+        state: 'listening',
+        error_code: 'SESSION_BUSY',
+        error_message: 'Voice capture is already active.',
+      };
+    }
+    this.fixtureVoiceTurnId = uid('fix-turn');
+    this.fixtureVoiceState = 'listening';
+    return { ok: true, state: 'listening', turn_id: this.fixtureVoiceTurnId, microphone_active: true };
+  }
+
+  async stopVoiceCapture(_timeoutSec = 15): Promise<VoiceStopResult> {
+    await delay(this.simulatedLatencyMs);
+    if (this.fixtureVoiceState !== 'listening') {
+      return {
+        ok: false,
+        state: this.fixtureVoiceState,
+        error_code: 'NO_ACTIVE_CAPTURE',
+        error_message: 'No active capture to stop.',
+      };
+    }
+    const text =
+      FixtureBridgeClient.SAMPLE_UTTERANCES[
+        this.fixtureSampleIdx % FixtureBridgeClient.SAMPLE_UTTERANCES.length
+      ];
+    this.fixtureSampleIdx += 1;
+    this.fixturePendingTranscript = text;
+    this.fixtureVoiceState = 'review';
+    return {
+      ok: true,
+      state: 'review',
+      turn_id: this.fixtureVoiceTurnId,
+      transcript: { text, language: this.state.settings.voice_language, needs_review: true },
+      review_required: true,
+    };
+  }
+
+  async reviewVoiceTranscript(input: VoiceReviewRequest): Promise<VoiceReviewResult> {
+    await delay(this.simulatedLatencyMs);
+    if (!input.accepted) {
+      const turnId = this.fixtureVoiceTurnId;
+      this.fixturePendingTranscript = null;
+      this.fixtureVoiceTurnId = null;
+      this.fixtureVoiceState = 'idle';
+      return { ok: true, accepted: false, turn_id: turnId, state: 'idle' };
+    }
+    const finalText = (input.edited_text ?? this.fixturePendingTranscript ?? '').trim();
+    if (!finalText) {
+      return {
+        ok: false,
+        accepted: false,
+        error_code: 'EMPTY_TRANSCRIPT',
+        error_message: 'Transcript is empty.',
+      };
+    }
+    const turnId = this.fixtureVoiceTurnId;
+    this.fixturePendingTranscript = null;
+    this.fixtureVoiceTurnId = null;
+    this.fixtureVoiceState = 'idle';
+    const chat = await this.sendChat(finalText, 'voice');
+    return { ok: true, accepted: true, turn_id: turnId, state: 'idle', edited: Boolean(input.edited_text), chat };
+  }
+
+  async speakVoice(input: VoiceSpeakRequest): Promise<VoiceSpeakResult> {
+    await delay(this.simulatedLatencyMs);
+    if (this.state.health.emergency_stopped) {
+      return {
+        ok: false,
+        state: 'error',
+        error_code: 'EMERGENCY_STOPPED',
+        error_message: 'Emergency stop is active.',
+      };
+    }
+    if (this.state.settings.voice_muted) {
+      return { ok: false, state: 'idle', error_code: 'MUTED', error_message: 'Voice output is muted.' };
+    }
+    if (!input.text.trim()) {
+      return { ok: false, state: 'idle', error_code: 'EMPTY_TEXT', error_message: 'Nothing to speak.' };
+    }
+    this.fixtureVoiceState = 'idle';
+    return { ok: true, state: 'idle' };
+  }
+
+  async stopVoiceSpeaking(_reason = 'tts_interrupted'): Promise<VoiceStatusContract> {
+    this.fixtureVoiceState = 'idle';
+    return this.getVoiceStatus();
+  }
+
+  async cancelVoiceSession(_reason = 'user_cancelled', clearReview = true): Promise<VoiceStatusContract> {
+    this.fixtureVoiceState = 'idle';
+    if (clearReview) {
+      this.fixturePendingTranscript = null;
+      this.fixtureVoiceTurnId = null;
+    }
+    return this.getVoiceStatus();
   }
 
   async getTrayState(): Promise<TrayStateSnapshot> {

@@ -144,6 +144,107 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertGreaterEqual(by_group["ta"], 20)
         self.assertGreaterEqual(by_group["tanglish"], 20)
 
+    def test_diagnostics_reports_unavailable_when_configured_model_missing(self) -> None:
+        from jarvis_voice_services.audio.devices import AudioDeviceManager
+        from jarvis_voice_services.contracts import AudioDevice, HardwareProfile, PermissionState, PermissionStatus
+        from jarvis_voice_services.diagnostics.service import DiagnosticsService
+
+        cfg = VoiceDesktopConfig()
+        cfg.stt.model_id = "definitely-not-installed-model"
+        stt = WhisperCppProvider(cfg.stt)
+        fake_hw = HardwareProfile(
+            os_name="Darwin",
+            os_version="macOS 27.0",
+            machine_arch="arm64",
+            cpu_model="Apple M1",
+            cpu_cores=8,
+            ram_total_mb=8192,
+            ram_available_mb=3200,
+            python_version="3.15.2",
+            is_apple_silicon=True,
+            gpu_summary="Metal",
+            available_binaries={"whisper-cli": "/opt/homebrew/bin/whisper-cli", "ffmpeg": "/opt/homebrew/bin/ffmpeg", "say": "/usr/bin/say"},
+        )
+        svc = DiagnosticsService(
+            cfg,
+            device_manager=AudioDeviceManager(
+                device_provider=lambda: [AudioDevice("avfoundation:1", "External Mic", "input", is_default=True)]
+            ),
+            stt_provider=stt,
+            tts_provider=FakeTTSProvider(),
+            hardware_detector=lambda: fake_hw,
+            permission_checker=lambda **_kw: PermissionStatus(
+                permission="microphone", state=PermissionState.UNDETERMINED, platform="macOS"
+            ),
+        )
+        snap = svc.collect_snapshot(probe_microphone=False)
+        self.assertFalse(snap.voice_availability.stt_available)
+        self.assertTrue(
+            any("definitely-not-installed-model" in b for b in snap.voice_availability.blockers),
+            f"Expected missing configured model blocker, got: {snap.voice_availability.blockers}",
+        )
+
+    def test_review_required_without_reviewer_halts_dispatch(self) -> None:
+        from jarvis_voice_services.stt.fake import FakeSTTProvider
+
+        fmt = AudioFormat()
+        pcm = b"\x00\x30" * 3200
+        cfg = VoiceDesktopConfig()
+        cfg.orchestrator.feedback_cooldown_ms = 0
+        backend = FakeCoreBackend()
+        orch = VoicePipelineOrchestrator(
+            config=cfg,
+            capture=FakeAudioCapture(chunks=[pcm], audio_format=fmt),
+            stt=FakeSTTProvider(fixed_text="status check pannu", confidence=0.40, review_threshold=0.65),
+            tts=FakeTTSProvider(),
+            backend=backend,
+            transcript_reviewer=None,
+        )
+        res = asyncio.run(orch.run_voice_turn())
+        self.assertFalse(res.success)
+        self.assertFalse(res.review_accepted)
+        self.assertEqual(res.error_code, "REVIEW_REQUIRED")
+        self.assertEqual(res.final_state, VoiceSessionState.IDLE)
+        self.assertEqual(len(backend.received_requests), 0)
+
+    def test_backend_adapter_reports_system_error_as_failed_not_unsupported(self) -> None:
+        from jarvis_voice_services.contracts import CoreRequest
+        from jarvis_voice_services.orchestrator.backend_adapter import JarvisCoreBackendAdapter
+
+        class _BrokenOrchestrator:
+            async def process_request_g4(self, _text: str):
+                return {
+                    "success": False,
+                    "output": "System error: ApprovalManager.needs_approval() got an unexpected keyword argument 'tier'",
+                    "route": "local",
+                    "intent": "NONE",
+                    "execution_time_ms": 1.2,
+                }
+
+        adapter = JarvisCoreBackendAdapter.__new__(JarvisCoreBackendAdapter)
+        adapter._orchestrator = _BrokenOrchestrator()
+        adapter._cli_helpers = None
+        adapter._mode = "orchestrator_g4"
+        adapter._init_error = None
+
+        res = asyncio.run(adapter.process_request(CoreRequest(text="what time is it", source="voice")))
+        self.assertFalse(res.success)
+        self.assertEqual(res.status, "FAILED")
+        self.assertIn("System error:", res.error_message or "")
+
+    def test_whisper_cpp_load_rejects_size_mismatch_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = os.path.join(tmp, "ggml-base.bin")
+            with open(bad_path, "wb") as fh:
+                fh.write(b"truncated")
+            provider = WhisperCppProvider(STTConfig(model_id="base", model_path=bad_path))
+            if not provider.is_available():
+                self.skipTest("whisper-cli not installed on this host")
+            ok, err = provider.load()
+            self.assertFalse(ok)
+            self.assertFalse(provider.is_loaded)
+            self.assertIn("Unexpected size", err or "")
+
 
 if __name__ == "__main__":
     unittest.main()

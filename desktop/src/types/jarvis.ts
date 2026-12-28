@@ -69,15 +69,91 @@ export interface PreflightReport {
   excluded_inputs: string[];
 }
 
+export interface VoiceTranscriptPayload {
+  text: string;
+  language?: string;
+  confidence?: number;
+  needs_review?: boolean;
+}
+
 export interface VoiceStatusContract {
   state: string;
   muted: boolean;
+  emergency_stopped?: boolean;
   language: string;
   audio_device: string;
   tts_voice: string;
   push_to_talk_key: string;
   backend_connected: boolean;
+  voice_worker_connected?: boolean;
+  microphone_active?: boolean;
+  stt_ready?: boolean;
+  tts_ready?: boolean;
+  capture_ready?: boolean;
+  text_fallback_ready?: boolean;
+  pending_transcript?: string | VoiceTranscriptPayload | null;
+  review_required?: boolean;
+  turn_id?: string | null;
+  excluded_inputs?: string[];
   note?: string;
+}
+
+export interface VoiceStartRequest {
+  device_id?: string;
+  language?: string;
+  max_duration_sec?: number;
+}
+
+export interface VoiceStartResult {
+  ok: boolean;
+  state: string;
+  turn_id?: string | null;
+  microphone_active?: boolean;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface VoiceStopResult {
+  ok: boolean;
+  state: string;
+  turn_id?: string | null;
+  transcript?: VoiceTranscriptPayload | null;
+  review_required?: boolean;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface VoiceReviewRequest {
+  accepted: boolean;
+  edited_text?: string;
+  speak_reply?: boolean;
+  grant_id?: string;
+}
+
+export interface VoiceReviewResult {
+  ok: boolean;
+  accepted: boolean;
+  turn_id?: string | null;
+  state?: string;
+  edited?: boolean;
+  chat?: ChatDispatchResult;
+  tts?: VoiceSpeakResult | null;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface VoiceSpeakRequest {
+  text: string;
+  voice_id?: string;
+  rate_wpm?: number;
+  volume?: number;
+}
+
+export interface VoiceSpeakResult {
+  ok: boolean;
+  state?: string;
+  error_code?: string | null;
+  error_message?: string | null;
 }
 
 export interface TrayStateSnapshot {
@@ -261,6 +337,7 @@ export interface BridgeHealth {
   sqlite_connected: boolean;
   emergency_stopped: boolean;
   stop_reason: string | null;
+  reconciliation_required?: boolean;
   timestamp: string;
   excluded_inputs: string[];
 }
@@ -271,6 +348,7 @@ export interface EmergencyStopResult {
   stopped_at: string;
   cancelled_tasks: number;
   reconciliation_required: boolean;
+  error?: string;
 }
 
 export interface JarvisSnapshot {
@@ -310,6 +388,12 @@ export interface JarvisBridgeClient {
   getSnapshot(): Promise<JarvisSnapshot>;
   getPreflight(): Promise<PreflightReport>;
   getVoiceStatus(): Promise<VoiceStatusContract>;
+  startVoiceCapture(input?: VoiceStartRequest): Promise<VoiceStartResult>;
+  stopVoiceCapture(timeoutSec?: number): Promise<VoiceStopResult>;
+  reviewVoiceTranscript(input: VoiceReviewRequest): Promise<VoiceReviewResult>;
+  speakVoice(input: VoiceSpeakRequest): Promise<VoiceSpeakResult>;
+  stopVoiceSpeaking(reason?: string): Promise<VoiceStatusContract>;
+  cancelVoiceSession(reason?: string, clearReview?: boolean): Promise<VoiceStatusContract>;
   getTrayState(): Promise<TrayStateSnapshot>;
   sendChat(text: string, source: InputSource): Promise<ChatDispatchResult>;
   streamChat?(

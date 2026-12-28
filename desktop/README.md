@@ -1,8 +1,8 @@
 # JARVIS Desktop Application
 
-Single-user, local-first desktop UI built on the `feature/desktop-ui` branch using **Tauri v2**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
+Single-user, local-first desktop UI built using **Tauri v2**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
 
-> **Status:** Test Fixtures mode is active by default while backend integration evolves on `v1.1`. A standalone secured loopback Python bridge (`../jarvis_desktop_bridge/server.py`) is included for live local testing without modifying `jarvis/`.
+> **Status:** Real local Python backend (`../jarvis_desktop_bridge/server.py`) is the **default** mode with **no silent fallback to test fixtures** and **no automatic paid API fallback**. In Tauri native launches, the desktop shell automatically attaches to or starts the managed loopback bridge with an ephemeral session token. In browser-only dev/preview sessions, start the bridge separately and paste its session token in **Settings**, or explicitly opt in to Test Fixtures for simulated UI review.
 
 ## Toolchain Feasibility Verified
 - Node.js `v26.13.1`, npm `11.20.0`
@@ -16,7 +16,7 @@ Single-user, local-first desktop UI built on the `feature/desktop-ui` branch usi
 - **Loopback-only IPC** — Python bridge refuses non-loopback bind hosts (`127.0.0.1` / `localhost`), verifies `Host` and `Origin` headers, and requires `X-Jarvis-Token` with constant-time comparison.
 - **Paid overage protection** — locked at `$0.00` unless explicit owner consent is provided.
 - **Secret redaction** — API key patterns are stripped from chat inputs, memories, and audit logs before storage or display.
-- **Test fixtures transparency** — whenever running without the live Python bridge, a persistent banner labels all data as simulated test fixtures.
+- **Test fixtures transparency** — Test Fixtures are opt-in only (never a silent fallback); whenever explicitly selected, a persistent banner labels all data as simulated test fixtures.
 
 ## Included Views (12)
 1. AI chat workspace (`ChatView.tsx`)

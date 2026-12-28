@@ -25,6 +25,7 @@ from ..audio.vad import pcm_to_wav_bytes
 from ..config import STTConfig
 from ..contracts import AudioFormat, TranscriptResult, TranscriptSegment
 from .base import find_local_whisper_model
+from .integrity import verify_model_integrity
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class WhisperCppProvider:
         return self.binary_path is not None
 
     def load(self) -> Tuple[bool, Optional[str]]:
-        """Verify binary and locate the configured local GGML model file."""
+        """Verify binary, locate the configured local GGML model, and check size/readability."""
         if not self.binary_path:
             return False, "whisper-cli binary not found (install via: brew install whisper-cpp)."
 
@@ -72,6 +73,17 @@ class WhisperCppProvider:
             return (
                 False,
                 f"Local whisper.cpp model not found for '{self.config.model_id}' (expected {target}).",
+            )
+        integrity = verify_model_integrity(
+            self.config.model_id,
+            explicit_path=found,
+            compute_hash=False,
+        )
+        if not integrity.ok:
+            return (
+                False,
+                integrity.error
+                or f"Local whisper.cpp model '{self.config.model_id}' failed integrity check ({integrity.status}).",
             )
         self._model_path = found
         self._loaded = True

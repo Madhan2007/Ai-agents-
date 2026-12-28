@@ -17,16 +17,35 @@ interface StatusBadgeProps {
   tone: BadgeTone;
   label: string;
   icon?: 'check' | 'warn' | 'danger' | 'clock' | 'info' | 'loading' | 'cpu' | 'offline' | 'shield' | 'stop';
+  variant?: 'inline' | 'tag';
   className?: string;
 }
 
-const TONE_CLASSES: Record<BadgeTone, string> = {
-  ok: 'bg-ok-soft text-ok border-ok/30',
-  warn: 'bg-warn-soft text-warn border-warn/30',
-  danger: 'bg-danger-soft text-danger border-danger/35',
-  info: 'bg-info-soft text-info border-info/30',
-  accent: 'bg-accent-soft text-accent border-accent/30',
-  neutral: 'bg-raised text-ink-secondary border-line-strong',
+const TEXT_CLASSES: Record<BadgeTone, string> = {
+  ok: 'text-ok',
+  warn: 'text-warn',
+  danger: 'text-danger',
+  info: 'text-info',
+  accent: 'text-accent',
+  neutral: 'text-ink-muted',
+};
+
+const DOT_CLASSES: Record<BadgeTone, string> = {
+  ok: 'bg-ok',
+  warn: 'bg-warn',
+  danger: 'bg-danger',
+  info: 'bg-info',
+  accent: 'bg-accent',
+  neutral: 'bg-ink-muted/70',
+};
+
+const TAG_CLASSES: Record<BadgeTone, string> = {
+  ok: 'bg-ok-soft text-ok border-ok/20',
+  warn: 'bg-warn-soft text-warn border-warn/25',
+  danger: 'bg-danger-soft text-danger border-danger/25',
+  info: 'bg-info-soft text-info border-info/20',
+  accent: 'bg-accent-soft text-accent border-accent/20',
+  neutral: 'bg-surface text-ink-secondary border-line',
 };
 
 function renderIcon(icon?: StatusBadgeProps['icon']) {
@@ -57,12 +76,23 @@ function renderIcon(icon?: StatusBadgeProps['icon']) {
   }
 }
 
-export function StatusBadge({ tone, label, icon, className = '' }: StatusBadgeProps) {
+export function StatusBadge({ tone, label, icon, variant = 'inline', className = '' }: StatusBadgeProps) {
+  if (variant === 'tag') {
+    return (
+      <span
+        className={`inline-flex items-center gap-1 rounded-[var(--radius-tag)] border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${TAG_CLASSES[tone]} ${className}`}
+      >
+        {renderIcon(icon)}
+        <span>{label}</span>
+      </span>
+    );
+  }
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${TEXT_CLASSES[tone]} ${className}`}
     >
-      {renderIcon(icon)}
+      {icon ? renderIcon(icon) : <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASSES[tone]}`} aria-hidden="true" />}
       <span>{label}</span>
     </span>
   );

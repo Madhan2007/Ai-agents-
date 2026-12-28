@@ -235,11 +235,31 @@ class VoicePipelineOrchestrator:
                     error_message="Transcript was empty.",
                 )
 
-            # Optional transcript review gate
+            # Transcript review gate: never silently dispatch low-confidence or
+            # experimental (Tamil/Tanglish/auto) transcripts without confirmation.
             should_review = self.config.orchestrator.require_transcript_review or (
                 self.config.orchestrator.review_on_low_confidence and transcript.needs_review
             )
-            if should_review and self.transcript_reviewer is not None:
+            if should_review:
+                if self.transcript_reviewer is None:
+                    self.state_machine.transition(
+                        VoiceSessionState.IDLE,
+                        reason="review_required_no_reviewer",
+                    )
+                    return VoiceTurnResult(
+                        session_id=session_id,
+                        final_state=VoiceSessionState.IDLE,
+                        success=False,
+                        capture=capture_summary,
+                        transcript=transcript,
+                        review_accepted=False,
+                        total_latency_ms=round((time.monotonic() - started) * 1000.0, 2),
+                        error_code="REVIEW_REQUIRED",
+                        error_message=(
+                            transcript.review_reason
+                            or "Transcript confirmation is required before dispatch, but no reviewer is attached."
+                        ),
+                    )
                 accepted, reviewed_text = self.transcript_reviewer(transcript)
                 if not accepted:
                     self.state_machine.transition(VoiceSessionState.IDLE, reason="review_rejected")

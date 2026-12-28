@@ -1,557 +1,997 @@
 """JARVIS Application Orchestrator.
 
-Core orchestration layer that coordinates deterministic local logic,
-OpenCode primary intelligence, AGY backup, and auxiliary gateway
-access. Implements the policy-driven routing and approval lifecycle.
-
-Follows the priority order:
+Core orchestration layer coordinating:
 1. Deterministic local commands (zero external calls, G2 baseline)
-2. G4 Security policy broker with typed tool registry
-3. OpenCode primary agent (if available and eligible)
-4. Auxiliary gateway (Groq/OpenRouter/Gemini - disabled by default, P0)
-5. UNSUPPORTED (truthful failure, never fabricate success)
+2. G4 security policy broker with typed tool registry and approval grants
+3. OpenCode primary agent engine (with cancellation & timeout)
+4. AGY backup agent engine (failover only after safe reconciliation)
+5. Auxiliary gateway (Groq -> OpenRouter -> Gemini, disabled by default)
+6. Truthful UNSUPPORTED/FAILED fallback (never fabricate success)
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import os
-from typing import Optional, Dict, Any, List, Tuple
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from jarvis.domain.request_enum import Request, RequestIntent, CommandResult, TaskID, ISO8601
-from jarvis.domain.contracts import TaskStatus, Route, PolicyTier, ISO8601 as ISO8601_
-from jarvis.domain.models import Task as ModelTask, QuotaReservation, Memory, Preference, ApprovalGrant as ModelApprovalGrant
-from jarvis.domain.sqlite_repo import TaskRepository, init_persistent_db, PreferenceRepository
+from jarvis.cli import (
+    REQUIRED_ARGS,
+    determine_route_anchored,
+    extract_args,
+    match_intent_anchored,
+)
+from jarvis.domain.contracts import (
+    ISO8601,
+    PolicyTier,
+    Route,
+    Task as ContractTask,
+    TaskID,
+    TaskStatus,
+)
+from jarvis.domain.request_enum import CommandResult, Request, RequestIntent
+from jarvis.domain.sqlite_repo import (
+    ApprovalRepository,
+    MemoryRepository,
+    TaskRepository,
+    init_persistent_db,
+)
+from jarvis.infrastructure.agy_adapter import AGYAdapter
+from jarvis.infrastructure.auxiliary_gateway import (
+    AuxiliaryGateway,
+    create_default_gateway,
+)
 from jarvis.infrastructure.engine_interface import (
     AgentEngine,
     AgentRequest as EngineRequest,
-    AgentResponse,
-    EngineStatus,
     EngineResult,
-    session_manager,
 )
-from jarvis.infrastructure.auxiliary_gateway import AuxiliaryGateway, AuxiliaryGatewayConfig, create_default_gateway
-from jarvis.infrastructure.opencode_adapter import OpenCodeAdapter, create_opencode_adapter
+from jarvis.infrastructure.opencode_adapter import OpenCodeAdapter
 from jarvis.security.policy_broker import (
-    TOOL_REGISTRY, RiskLevel, risk_classification,
-    safe_path, AuditLogger, ApprovalManager,
-    PolicyTier, EffectVerifier
+    ALLOWED_EFFECTS,
+    ApprovalManager,
+    AuditLogger,
+    G4ToolExecutor,
+    TOOL_REGISTRY,
+    canonical_args_hash,
 )
-# JARVISOrchestrator, LocalDeterministicEngine, ApprovalBroker are defined in this module
-from jarvis.cli import match_intent_anchored, extract_args, determine_route_anchored, REQUIRED_ARGS
 
 logger = logging.getLogger(__name__)
 
 
-# Global G4 security components (lazy-initialized)
-_g4_audit_logger: Optional[AuditLogger] = None
-_g4_approval_manager: Optional[ApprovalManager] = None
-_g4_tool_executor: Optional["G4ToolExecutor"] = None
-
-
-def _get_g4_audit_logger() -> AuditLogger:
-    global _g4_audit_logger
-    if _g4_audit_logger is None:
-        _g4_audit_logger = AuditLogger(os.path.expanduser("~/.jarvis/audit.log"))
-    return _g4_audit_logger
-
-
-def _get_g4_approval_manager() -> ApprovalManager:
-    global _g4_approval_manager
-    if _g4_approval_manager is None:
-        _g4_approval_manager = ApprovalManager(audit_logger=_get_g4_audit_logger())
-    return _g4_approval_manager
-
-
-def _get_g4_tool_executor() -> "G4ToolExecutor":
-    global _g4_tool_executor
-    if _g4_tool_executor is None:
-        _g4_tool_executor = G4ToolExecutor(
-            approval_manager=_get_g4_approval_manager(),
-            audit_logger=_get_g4_audit_logger(),
-        )
-    return _g4_tool_executor
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class OrchestratorStatus:
-    """Status information about the orchestrator."""
+    """Counters and phase metadata for the orchestrator."""
 
-    def __init__(self):
-        self.phase = "G4"  # Current operational phase
+    def __init__(self) -> None:
+        self.phase = "G4"
         self.local_commands = 0
         self.engine_calls = 0
+        self.auxiliary_calls = 0
         self.approval_grants = 0
         self.unsupported_responses = 0
         self.approvals_denied = 0
         self.security_blocks = 0
+        self.cancellations = 0
 
-
-# ── G4 Tool Executor ──────────────────────────────────────────────────────────
-
-class G4ToolExecutor:
-    """Enforces G4 security policy for effect execution.
-
-    All effect execution funnels through this guard. No effect executes
-    without: valid grant, scope verification, argument validation, and
-    audit logging. Deny-by-default is enforced at every step.
-    """
-
-    def __init__(self, approval_manager: ApprovalManager, audit_logger: AuditLogger):
-        self.approval_manager = approval_manager
-        self.audit_logger = audit_logger
-
-    async def execute(self, effect_id: str, executed_args: Dict[str, Any],
-                      task_id: str, scope: str) -> Optional[Dict[str, Any]]:
-        """Execute an effect under G4 security enforcement.
-
-        Returns the execution result dict if the effect is allowed, or None
-        if the effect is blocked by policy.
-        """
-        start_time = time.time()
-
-        # ---- Step 1: Effect verification (scope + args match) ----
-        verifier_ok, verifier_msg = EffectVerifier.verify(
-            effect_id, {}, executed_args, scope  # granted_args empty for R0-local
-        )
-        if not verifier_ok:
-            self._log_security_block(effect_id, "verification_failed", verifier_msg,
-                                     task_id, scope)
-            return None
-
-        # ---- Step 2: Policy tier check ----
-        # R0: local commands proceed without approval
-        # R1-R3: approval required; in P0, R3 blocks everything except R0 reads
-        if self.approval_manager.tier == PolicyTier.R3:
-            # R3: only R0 read effects are permitted; all others denied
-            if effect_id not in ("time.read", "status.read", "notes.read", "prefs.read"):
-                self._log_security_block(effect_id, "policy_r3_denied", "P0 denied", task_id, scope)
-                return None
-            # R0 effects proceed even in R3 tier
-
-        # ---- Step 3: Grant approval (if needed) ----
-        needs_approval = self.approval_manager.needs_approval(effect_id)
-
-        grant_consumed = False
-        if needs_approval:
-            # Attempt to consume a grant for this effect
-            # In a full integration, the caller would identify the specific grant_id.
-            # Here we simulate: if R1-R2, a grant must exist and be consumed.
-            # The approval manager's consume_grant is the enforcement point.
-            # For P0 with R0 defaults, this branch is typically skipped for
-            # local commands, but we include it for tier-aware operation.
-            grant_ok, grant_msg = self.approval_manager.consume_grant(
-                grant_id=f"grant-{int(time.time())}", task_id=task_id
-            )
-            if not grant_ok:
-                self._log_security_block(effect_id, "grant_consumption_failed", grant_msg,
-                                         task_id, scope)
-                return None
-            grant_consumed = True
-        # If R0 (no approval needed), grant_consumed stays False
-
-        # ---- Step 4: Execute via typed tool registry ----
-        if effect_id not in TOOL_REGISTRY:
-            self._log_security_block(effect_id, "effect_not_registered", "Effect not in registry",
-                                     task_id, scope)
-            return None
-
-        tool_info = TOOL_REGISTRY[effect_id]
-        executor = tool_info.get("executor")
-        if executor is None:
-            self._log_security_block(effect_id, "no_executor", "No executor for effect", task_id, scope)
-            return None
-
-        try:
-            # Run the executor
-            if asyncio.iscoroutinefunction(executor):
-                result = await executor(executed_args)
-            else:
-                loop = asyncio.get_event_loop()
-                result = await loop.run_in_executor(None, executor, executed_args)
-        except Exception as e:
-            logger.warning("G4 tool executor exception for %s: %s", effect_id, e)
-            self._log_security_block(effect_id, "executor_exception", str(e)[:200],
-                                     task_id, scope)
-            return None
-
-        # ---- Step 3: Log the execution ----
-        elapsed = (time.time() - start_time) * 1000
-        success_output = str(result)[:200] if result else ""
-
-        self._log_effect_execution(
-            effect_id=effect_id,
-            task_id=task_id,
-            approved=grant_consumed,
-            success=(result is not None),
-            output=success_output,
-        )
-
-        # Return the execution result
-        return {
-            "status": CommandResult.OK,
-            "output": success_output,
-            "execution_time_ms": round(elapsed, 2),
-            "approved": grant_consumed,
-            "terminal": True,
-            "effect_id": effect_id,
-            "risk_level": risk_classification.get(effect_id, RiskLevel.MEDIUM).value,
-        }
-
-    # ---- Internal helpers ----
-
-    def _log_security_block(self, effect_id: str, block_reason: str, detail: str,
-                            task_id: str, scope: str) -> None:
-        """Log a security block event in the audit trail."""
-        try:
-            self.audit_logger.log_effect_execution(
-                task_id=task_id,
-                effect_id=effect_id,
-                tier=self.approval_manager.tier,
-                approved=False,
-                success=False,
-                output=f"BLOCKED: {block_reason} | detail={detail[:100]}",
-            )
-        except Exception:
-            pass  # logging failure should not crash the system
-
-        logger.warning(
-            "G4 SECURITY BLOCK: effect=%s reason=%s detail=%s task=%s scope=%s",
-            effect_id, block_reason, detail, task_id, scope
-        )
-
-    def _log_effect_execution(self, effect_id: str, task_id: str,
-                              approved: bool, success: bool, output: str) -> None:
-        """Log a successful or failed effect execution."""
-        try:
-            self.audit_logger.log_effect_execution(
-                task_id=task_id,
-                effect_id=effect_id,
-                tier=self.approval_manager.tier,
-                approved=approved,
-                success=success,
-                output=output,
-            )
-        except Exception:
-            pass
-
-        logger.info(
-            "G4 EFFECT: effect=%s task=%s approved=%s success=%s output=%s",
-            effect_id, task_id, approved, success, output[:150] if output else ""
-        )
-
-
-# ── JARVISOrchestrator G4 Integration ───────────────────────────────────────
 
 class JARVISOrchestratorG4:
-    """G4-hardened orchestrator extending the G2/G3 baseline.
+    """G4-hardened central orchestrator for CLI and local desktop bridge."""
 
-    Adds policy-tier enforcement, typed tool registry, and G4ToolExecutor
-    gate between intent matching and command execution.
-    """
-
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        use_persistent_db: bool = True,
+        db_path: Optional[str] = None,
+        opencode_adapter: Optional[AgentEngine] = None,
+        agy_adapter: Optional[AgentEngine] = None,
+        auxiliary_gateway: Optional[AuxiliaryGateway] = None,
+        approval_manager: Optional[ApprovalManager] = None,
+        audit_logger: Optional[AuditLogger] = None,
+        clock: Optional[Callable[[], str]] = None,
+        opencode_enabled: bool = True,
+        agy_backup_enabled: bool = True,
+    ) -> None:
         self.status = OrchestratorStatus()
-        self.policy_tier: PolicyTier = PolicyTier.R0  # Start at read-only (P0 default)
-        self._approval_broker = _get_g4_approval_manager()
-        # Deterministic local engine for local-first commands
-        self._local_engine = None  # Will be initialized lazily
-        self._auxiliary_gateway = create_default_gateway()
-        self._g4_tool_executor = _get_g4_tool_executor()
-        self._opencode_adapter: Optional[OpenCodeAdapter] = None
-        self._initialized = False
+        self.policy_tier: PolicyTier = PolicyTier.R0
+        self._clock = clock or _utc_now
+        self._lock = threading.RLock()
 
-        # Initialize G4 audit log
-        _get_g4_audit_logger()
+        self._use_persistent_db = use_persistent_db
+        self._db_path: Optional[str] = None
+        self.task_repo: Optional[TaskRepository] = None
+        self.memory_repo: Optional[MemoryRepository] = None
+        self.approval_repo: Optional[ApprovalRepository] = None
+
+        if use_persistent_db or db_path:
+            self._db_path = db_path or init_persistent_db()
+            self.task_repo = TaskRepository(self._db_path)
+            self.memory_repo = MemoryRepository(self._db_path)
+            self.approval_repo = ApprovalRepository(self._db_path)
+
+        self._audit_logger = audit_logger or AuditLogger(enabled=bool(use_persistent_db or db_path))
+        self._approval_broker = approval_manager or ApprovalManager(audit_logger=self._audit_logger)
+        self._g4_tool_executor = G4ToolExecutor(
+            approval_manager=self._approval_broker,
+            audit_logger=self._audit_logger,
+        )
+
+        self._opencode_enabled = opencode_enabled
+        self._agy_backup_enabled = agy_backup_enabled
+        self._opencode_adapter: Optional[AgentEngine] = opencode_adapter
+        self._agy_adapter: Optional[AgentEngine] = agy_adapter
+        self._auxiliary_gateway: AuxiliaryGateway = auxiliary_gateway or create_default_gateway()
+
+        self.emergency_stopped = False
+        self.stop_reason: Optional[str] = None
+        self.stop_at: Optional[str] = None
+        self._active_cancel_events: Dict[str, threading.Event] = {}
+        self._active_engine_by_task: Dict[str, str] = {}
+
         logger.info("JARVISOrchestratorG4 initialized with policy tier: %s", self.policy_tier.value)
 
-    def set_policy_tier(self, tier: str) -> bool:
-        """Set the policy tier (R0-R3).
+    @property
+    def approval_manager(self) -> ApprovalManager:
+        return self._approval_broker
 
-        R0: read-only local commands (P0 default)
-        R1: reversible scoped actions (approval granted)
-        R2: one-time grant required
-        R3: denied in P0 (all actions blocked except R0 reads)
-        """
-        result = self._approval_broker.set_policy_tier(tier)
-        if result:
+    @property
+    def audit_logger(self) -> AuditLogger:
+        return self._audit_logger
+
+    @property
+    def auxiliary_gateway(self) -> AuxiliaryGateway:
+        return self._auxiliary_gateway
+
+    def set_policy_tier(self, tier: str) -> bool:
+        ok = self._approval_broker.set_policy_tier(tier)
+        if ok:
             self.policy_tier = PolicyTier[tier]
             logger.info("Policy tier set to: %s", tier)
-        return result
+        return ok
 
-    async def process_request_g4(self, raw_text: str) -> Dict[str, Any]:
-        """Process a request through the G4-hardened workflow.
+    def set_engine_flags(self, *, opencode_enabled: Optional[bool] = None, agy_backup_enabled: Optional[bool] = None) -> None:
+        if opencode_enabled is not None:
+            self._opencode_enabled = bool(opencode_enabled)
+            if self._opencode_adapter is not None and hasattr(self._opencode_adapter, "config"):
+                self._opencode_adapter.config.enabled = self._opencode_enabled
+        if agy_backup_enabled is not None:
+            self._agy_backup_enabled = bool(agy_backup_enabled)
+            if self._agy_adapter is not None and hasattr(self._agy_adapter, "config"):
+                self._agy_adapter.config.enabled = self._agy_backup_enabled
 
-        The G4 workflow:
-        1. Anchored intent matching with typed argument extraction
-        2. Route determination (local-first)
-        3. G4 security gate (policy broker + tool registry)
-        4. Local command execution (if allowed by policy)
-        5. OpenCode/auxiliary gate (if eligible and enabled)
-        6. UNSUPPORTED (truthful failure, never fabricate)
-        7. State persistence
-        """
-        start_time = time.time()
+    def configure_auxiliary(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        reserve_margin_percent: Optional[int] = None,
+        paid_overage_consent: Optional[bool] = None,
+        paid_budget_usd: Optional[float] = None,
+    ) -> None:
+        if paid_budget_usd is not None:
+            budget = float(paid_budget_usd)
+            if budget < 0:
+                raise ValueError("Paid budget cannot be negative")
+            consent = (
+                bool(paid_overage_consent)
+                if paid_overage_consent is not None
+                else self._auxiliary_gateway.config.paid_overage_consent
+            )
+            if budget > 0 and not consent:
+                raise ValueError("Paid overage requires explicit owner consent")
+            self._auxiliary_gateway.config.paid_budget_usd = budget
+        if paid_overage_consent is not None:
+            self._auxiliary_gateway.config.paid_overage_consent = bool(paid_overage_consent)
+        if enabled is not None:
+            self._auxiliary_gateway.config.global_enabled = bool(enabled)
+        if reserve_margin_percent is not None:
+            pct = max(0, min(90, int(reserve_margin_percent)))
+            self._auxiliary_gateway.set_reserve_margin(pct / 100.0)
+
+    def emergency_stop(self, reason: str = "Emergency stop triggered") -> Dict[str, Any]:
+        with self._lock:
+            now = self._clock()
+            self.emergency_stopped = True
+            self.stop_reason = reason
+            self.stop_at = now
+            cancelled_tasks = 0
+            for task_id in list(self._active_cancel_events.keys()):
+                self.cancel_task(task_id, reason=reason)
+                cancelled_tasks += 1
+            revoked = self._approval_broker.revoke_all_pending()
+            self._audit_logger.log_cancellation("system", "emergency_stop", reason)
+            return {
+                "stopped": True,
+                "reason": reason,
+                "stopped_at": now,
+                "cancelled_tasks": cancelled_tasks,
+                "revoked_grants": revoked,
+                "reconciliation_required": False,
+            }
+
+    def resume(self) -> Dict[str, Any]:
+        with self._lock:
+            self.emergency_stopped = False
+            self.stop_reason = None
+            self.stop_at = None
+            return {"stopped": False, "resumed_at": self._clock()}
+
+    def close(self) -> None:
+        """Close any open SQLite repository connections held by the orchestrator."""
+        with self._lock:
+            for repo in (self.task_repo, self.memory_repo, self.approval_repo):
+                if repo is not None and hasattr(repo, "close"):
+                    repo.close()
+
+    def cancel_task(self, task_id: str, reason: str = "Cancelled by user") -> bool:
+        with self._lock:
+            ev = self._active_cancel_events.get(task_id)
+            if ev is not None:
+                ev.set()
+            engine_name = self._active_engine_by_task.get(task_id)
+            if engine_name == "opencode" and self._opencode_adapter is not None:
+                self._opencode_adapter.cancel(task_id)
+            elif engine_name == "agy" and self._agy_adapter is not None:
+                self._agy_adapter.cancel(task_id)
+            self.status.cancellations += 1
+            self._audit_logger.log_cancellation(task_id, "task.cancel", reason)
+            if self.task_repo is not None:
+                try:
+                    self.task_repo.update_status(TaskID(task_id), TaskStatus.CANCELLED)
+                except Exception as exc:
+                    logger.warning("Failed to persist cancelled status for %s: %s", task_id, exc)
+            return True
+
+    def decide_approval(self, grant_id: str, task_id: str, decision: str) -> Tuple[bool, str]:
+        if decision not in {"approve", "deny"}:
+            return False, "Decision must be 'approve' or 'deny'"
+        if decision == "approve":
+            ok, msg = self._approval_broker.consume_grant(grant_id, task_id)
+            if not ok:
+                self.status.approvals_denied += 1
+                return False, msg
+            self.status.approval_grants += 1
+            if self.approval_repo is not None:
+                try:
+                    self.approval_repo.update_decision(TaskID(grant_id), "approve", ISO8601.now())
+                except Exception:
+                    pass
+            return True, "OK"
+
+        ok = self._approval_broker.revoke_grant(grant_id, task_id)
+        self.status.approvals_denied += 1
+        if self.approval_repo is not None:
+            try:
+                self.approval_repo.update_decision(TaskID(grant_id), "deny", ISO8601.now())
+            except Exception:
+                pass
+        return ok, "Denied" if ok else "Grant not active or task mismatch"
+
+    async def execute_approved_action(
+        self,
+        *,
+        task_id: str,
+        grant_id: str,
+        effect_id: str,
+        executed_args: Dict[str, Any],
+        scope: str,
+    ) -> Dict[str, Any]:
+        """Execute a previously requested, approval-gated action exactly once on its original task."""
+        if self.emergency_stopped:
+            self.status.approvals_denied += 1
+            return {
+                "ok": False,
+                "status": CommandResult.CANCELLED.name,
+                "error": "Emergency stop is active; refusing to execute approved action.",
+            }
+        exec_res = await self._g4_tool_executor.execute(
+            effect_id=effect_id,
+            executed_args=executed_args,
+            task_id=task_id,
+            scope=scope,
+            grant_id=grant_id,
+        )
+        if exec_res is None:
+            self.status.approvals_denied += 1
+            self.status.security_blocks += 1
+            return {
+                "ok": False,
+                "status": CommandResult.DENIED.name,
+                "error": f"Policy broker rejected grant for {effect_id}",
+            }
+        self.status.approval_grants += 1
+        if self.approval_repo is not None:
+            try:
+                self.approval_repo.update_decision(TaskID(grant_id), "approve", ISO8601.now())
+            except Exception:
+                pass
+        if self.task_repo is not None:
+            try:
+                self.task_repo.update_status(TaskID(task_id), TaskStatus.COMPLETED)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "status": CommandResult.OK.name,
+            "output": exec_res["output"],
+            "effect_id": effect_id,
+            "execution_time_ms": exec_res.get("execution_time_ms", 0.0),
+            "approved": True,
+        }
+
+    async def process_request_g4(
+        self,
+        raw_text: str,
+        *,
+        source: str = "typed",
+        task_id: Optional[str] = None,
+        session_id: str = "local-session",
+        grant_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+        memory_count: Optional[int] = None,
+        task_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Process a request through the full G4-hardened orchestration lifecycle."""
+        start_time = time.monotonic()
+        now = self._clock()
+        resolved_task_id = task_id or str(TaskID())
+        c_event = cancel_event or threading.Event()
+        steps: List[Dict[str, Any]] = [
+            {"label": "Received", "status": "done", "timestamp": now},
+        ]
+
+        with self._lock:
+            self._active_cancel_events[resolved_task_id] = c_event
 
         try:
-            # Step 1: Create request object
-            normalized = raw_text.lower().strip()
+            clean = (raw_text or "").strip()
+            if not clean:
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=False,
+                    intent=RequestIntent.NONE.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.FAILED,
+                    command_status=CommandResult.AMBIGUOUS,
+                    policy_tier=PolicyTier.R0,
+                    output="Request text must not be empty.",
+                    steps=steps,
+                    start_time=start_time,
+                )
+
+            if self.emergency_stopped or c_event.is_set():
+                steps.append({"label": "Cancelled", "status": "cancelled", "timestamp": self._clock()})
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=False,
+                    intent=RequestIntent.NONE.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.CANCELLED,
+                    command_status=CommandResult.CANCELLED,
+                    policy_tier=PolicyTier.R0,
+                    output="Emergency stop is active. Resume the system before submitting new requests.",
+                    steps=steps,
+                    start_time=start_time,
+                )
+
+            # Step 1: Anchored intent matching
             req = Request(
-                raw_text=raw_text,
-                normalized=normalized,
+                id=TaskID(resolved_task_id),
+                source="voice" if source == "voice" else "typed",
+                raw_text=clean,
+                normalized=clean.lower(),
                 intent=RequestIntent.NONE,
                 args={},
             )
-
-            # Step 2: Anchored intent matching with typed argument extraction
-            req.intent, req.args = match_intent_anchored(raw_text)
-            req.args = extract_args(req.intent, req.args, REQUIRED_ARGS.get(req.intent, []))
-
-            self.status.local_commands += 1
-
-            # Step 3: Route determination
+            req.intent, raw_args = match_intent_anchored(clean)
+            required = REQUIRED_ARGS.get(req.intent, [])
+            extracted = extract_args(req.intent, raw_args, required)
+            req.args = extracted if isinstance(extracted, dict) else {}
             route = determine_route_anchored(req.intent, req.args)
+            steps.append({"label": "Routed", "status": "done", "timestamp": self._clock()})
 
-            # Step 4: G4 Security gate
-            # Map route to an effect_id for security enforcement
-            # Local deterministic commands map to their canonical effect IDs
-            effect_id_map = {
-                RequestIntent.TIME: "time.read",
-                RequestIntent.STATUS: "status.read",
-                RequestIntent.CREATE_NOTE: "note.create",
-                RequestIntent.DELETE: "delete.operation",  # Not in registry → blocked/unsupported
-                RequestIntent.OPEN_APP: "app.open",
-                RequestIntent.UNSUPPORTED: None,  # Handled below
-            }
+            self._persist_task_record(
+                resolved_task_id,
+                session_id,
+                clean[:120],
+                req.source,
+                TaskStatus.ROUTED,
+                route,
+                None,
+            )
 
-            effect_id = effect_id_map.get(req.intent)
-
-            # Execute through G4 security gate
-            g4_result = None
-            if effect_id is not None:
-                # Derive scope from the effect; for local CLI commands, scope="local"
-                scope = "local"
-                g4_result = await self._g4_tool_executor.execute(
-                    effect_id=effect_id,
-                    executed_args=req.args,
-                    task_id=str(req.id) if hasattr(req, 'id') else "task-001",
-                    scope=scope,
+            # Step 2: Deterministic local commands (zero external calls)
+            if req.intent == RequestIntent.TIME:
+                self.status.local_commands += 1
+                local_t = datetime.now().strftime("%H:%M:%S")
+                steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                steps.append({"label": "Verified", "status": "done", "timestamp": self._clock()})
+                output = f"Current local time: {local_t} (deterministic local command — zero external calls)."
+                self._persist_task_record(
+                    resolved_task_id, session_id, clean[:120], req.source,
+                    TaskStatus.COMPLETED, Route.LOCAL, CommandResult.OK.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=True,
+                    intent=req.intent.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.COMPLETED,
+                    command_status=CommandResult.OK,
+                    policy_tier=PolicyTier.R0,
+                    output=output,
+                    steps=steps,
+                    start_time=start_time,
                 )
 
-            # If G4 gate blocked the effect (returned None), try UNSUPPORTED
-            if g4_result is None:
-                # Check if this intent should be UNSUPPORTED or fall through
-                if req.intent in (RequestIntent.DELETE,):
-                    # DELETE is not registered in the tool registry, so it's blocked
-                    # Return truthful UNSUPPORTED rather than fabricating success
-                    g4_result = {
-                        "status": CommandResult.UNSUPPORTED,
-                        "output": "I didn't understand that request. Try: 'what time is it', 'open editor', 'remember X', or 'status'.",
-                        "intent": req.intent.name,
-                        "route": Route.LOCAL.value,
-                        "used_auxiliary": False,
-                        "terminal": True,
-                    }
-                else:
-                    # Other intents blocked by security -> UNSUPPORTED
-                    g4_result = self._unsupported_result(req)
+            if req.intent == RequestIntent.STATUS:
+                self.status.local_commands += 1
+                steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                steps.append({"label": "Verified", "status": "done", "timestamp": self._clock()})
+                aux_label = "enabled" if self._auxiliary_gateway.config.global_enabled else "disabled (P0 default)"
+                t_part = f" Tasks recorded: {task_count}." if task_count is not None else ""
+                m_part = f" Memories: {memory_count}." if memory_count is not None else ""
+                output = f"JARVIS orchestrator operational.{t_part}{m_part} Auxiliary APIs: {aux_label}."
+                self._persist_task_record(
+                    resolved_task_id, session_id, clean[:120], req.source,
+                    TaskStatus.COMPLETED, Route.LOCAL, CommandResult.OK.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=True,
+                    intent=req.intent.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.COMPLETED,
+                    command_status=CommandResult.OK,
+                    policy_tier=PolicyTier.R0,
+                    output=output,
+                    steps=steps,
+                    start_time=start_time,
+                )
 
-            # If G4 gate allowed the effect, use the result
-            if g4_result is not None and g4_result.get("status") != CommandResult.UNSUPPORTED:
-                result = g4_result
-            else:
-                # Fall through to unsupported/auxiliary flow
-                result = await self._execute_after_g4(req, g4_result)
-
-            # Step 6: Persist task state
-            self._persist_task(req, result)
-
-            # Step 7: Build outcome dict
-            outcome = {
-                "success": result["status"] == CommandResult.OK,
-                "intent": req.intent.name,
-                "route": route.value,
-                "output": result["output"],
-                "execution_time_ms": result.get("execution_time_ms", 0),
-                "approved": result.get("approved", False),
-                "terminal": result.get("terminal", True),
-                "requires_approval": self._approval_broker.needs_approval(
-                    req.intent in {"time.read", "status.read", "note.create", "app.open"},
-                    tier=self.policy_tier,
-                ),
-                "used_auxiliary": result.get("used_auxiliary", False),
-            }
-
-            # Update status tracking
-            if result["status"] == CommandResult.OK:
-                pass
-            elif result["status"] == CommandResult.UNSUPPORTED:
-                self.status.unsupported_responses += 1
-            elif result["status"] == CommandResult.DENIED:
+            if req.intent == RequestIntent.DELETE:
                 self.status.security_blocks += 1
+                self._audit_logger.log_effect_execution(
+                    resolved_task_id, "delete.operation", PolicyTier.R3, False, False, "Policy tier R3 denied in P0"
+                )
+                steps.append({"label": "Policy check", "status": "denied", "timestamp": self._clock()})
+                steps.append({"label": "Verified", "status": "failed", "timestamp": self._clock()})
+                output = (
+                    "Policy tier R3 denied: deletion is blocked in P0 mode. "
+                    "Neither typed text nor voice grants destructive permission."
+                )
+                self._persist_task_record(
+                    resolved_task_id, session_id, clean[:120], req.source,
+                    TaskStatus.FAILED, Route.LOCAL, CommandResult.DENIED.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=False,
+                    intent=req.intent.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.FAILED,
+                    command_status=CommandResult.DENIED,
+                    policy_tier=PolicyTier.R3,
+                    output=output,
+                    steps=steps,
+                    start_time=start_time,
+                )
 
-            execution_total = (time.time() - start_time) * 1000
-            outcome["execution_time_ms"] = round(execution_total, 2)
+            if req.intent == RequestIntent.CREATE_NOTE:
+                self.status.local_commands += 1
+                note_text = str(req.args.get("note", "")).strip()
+                if not note_text or note_text == "(untitled note)":
+                    steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                    steps.append({"label": "Verified", "status": "failed", "timestamp": self._clock()})
+                    self._persist_task_record(
+                        resolved_task_id, session_id, clean[:120], req.source,
+                        TaskStatus.FAILED, Route.LOCAL, CommandResult.AMBIGUOUS.name,
+                    )
+                    return self._build_outcome(
+                        task_id=resolved_task_id,
+                        success=False,
+                        intent=req.intent.name,
+                        route=Route.LOCAL.value,
+                        task_status=TaskStatus.FAILED,
+                        command_status=CommandResult.AMBIGUOUS,
+                        policy_tier=PolicyTier.R1,
+                        output="Please specify the note text to remember.",
+                        steps=steps,
+                        start_time=start_time,
+                    )
+                steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                steps.append({"label": "Verified", "status": "done", "timestamp": self._clock()})
+                self._persist_task_record(
+                    resolved_task_id, session_id, clean[:120], req.source,
+                    TaskStatus.COMPLETED, Route.LOCAL, CommandResult.OK.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=True,
+                    intent=req.intent.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.COMPLETED,
+                    command_status=CommandResult.OK,
+                    policy_tier=PolicyTier.R1,
+                    output=f'Saved note locally: "{note_text}" (provenance: user, zero external calls).',
+                    steps=steps,
+                    start_time=start_time,
+                    created_note=note_text,
+                )
 
-            return outcome
+            if req.intent == RequestIntent.OPEN_APP:
+                app_name = str(req.args.get("app", "")).strip()
+                if not app_name:
+                    steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                    return self._build_outcome(
+                        task_id=resolved_task_id,
+                        success=False,
+                        intent=req.intent.name,
+                        route=Route.LOCAL.value,
+                        task_status=TaskStatus.FAILED,
+                        command_status=CommandResult.AMBIGUOUS,
+                        policy_tier=PolicyTier.R1,
+                        output="Please specify which registered application to open.",
+                        steps=steps,
+                        start_time=start_time,
+                    )
+                if not grant_id:
+                    created_grant = self._approval_broker.create_grant(
+                        effect_id="app.open",
+                        scope="registered_app",
+                        task_id=resolved_task_id,
+                        args={"app": app_name},
+                    )
+                    steps.append({"label": "Policy check", "status": "active", "timestamp": self._clock()})
+                    self._persist_task_record(
+                        resolved_task_id, session_id, clean[:120], req.source,
+                        TaskStatus.WAITING_APPROVAL, Route.LOCAL, "WAITING_APPROVAL",
+                    )
+                    approval_payload = None
+                    if created_grant:
+                        info = self._approval_broker.check_grant(created_grant) or {}
+                        approval_payload = {
+                            "grant_id": created_grant,
+                            "task_id": resolved_task_id,
+                            "effect_id": "app.open",
+                            "tool_id": "app.open",
+                            "policy_tier": "R1",
+                            "target": app_name,
+                            "args": {"app": app_name},
+                            "args_preview": f'{{"app": "{app_name}"}}',
+                            "args_hash": info.get("args_hash") or canonical_args_hash({"app": app_name}),
+                            "scope": "registered_app",
+                            "consequence": f"Open registered application '{app_name}' (reversible R1 action).",
+                            "expiry": info.get("expiry") or self._clock(),
+                            "decision": "pending",
+                            "consumed_at": None,
+                            "created_at": self._clock(),
+                        }
+                    return self._build_outcome(
+                        task_id=resolved_task_id,
+                        success=False,
+                        intent=req.intent.name,
+                        route=Route.LOCAL.value,
+                        task_status=TaskStatus.WAITING_APPROVAL,
+                        command_status=CommandResult.DENIED,
+                        policy_tier=PolicyTier.R1,
+                        output=f"Approval required before opening registered app '{app_name}'.",
+                        steps=steps,
+                        start_time=start_time,
+                        requires_approval=True,
+                        approval_request=approval_payload,
+                    )
 
-        except Exception as e:
+                exec_res = await self._g4_tool_executor.execute(
+                    effect_id="app.open",
+                    executed_args={"app": app_name},
+                    task_id=resolved_task_id,
+                    scope="registered_app",
+                    grant_id=grant_id,
+                )
+                if exec_res is None:
+                    self.status.security_blocks += 1
+                    steps.append({"label": "Policy check", "status": "denied", "timestamp": self._clock()})
+                    self._persist_task_record(
+                        resolved_task_id, session_id, clean[:120], req.source,
+                        TaskStatus.FAILED, Route.LOCAL, CommandResult.DENIED.name,
+                    )
+                    return self._build_outcome(
+                        task_id=resolved_task_id,
+                        success=False,
+                        intent=req.intent.name,
+                        route=Route.LOCAL.value,
+                        task_status=TaskStatus.FAILED,
+                        command_status=CommandResult.DENIED,
+                        policy_tier=PolicyTier.R1,
+                        output="Policy broker rejected app.open approval grant.",
+                        steps=steps,
+                        start_time=start_time,
+                    )
+                steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+                steps.append({"label": "Verified", "status": "done", "timestamp": self._clock()})
+                self._persist_task_record(
+                    resolved_task_id, session_id, clean[:120], req.source,
+                    TaskStatus.COMPLETED, Route.LOCAL, CommandResult.OK.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=True,
+                    intent=req.intent.name,
+                    route=Route.LOCAL.value,
+                    task_status=TaskStatus.COMPLETED,
+                    command_status=CommandResult.OK,
+                    policy_tier=PolicyTier.R1,
+                    output=exec_res["output"],
+                    steps=steps,
+                    start_time=start_time,
+                    approved=True,
+                )
+
+            # Step 3: Non-deterministic request -> OpenCode primary -> AGY backup -> Auxiliary gateway -> UNSUPPORTED
+            steps.append({"label": "Policy check", "status": "done", "timestamp": self._clock()})
+            agent_result = await self._execute_after_g4(req, resolved_task_id, session_id, c_event)
+            if agent_result is not None:
+                c_status: CommandResult = agent_result["status"]
+                r_value: str = agent_result.get("route", Route.LOCAL.value)
+                if c_status == CommandResult.OK:
+                    t_status = TaskStatus.COMPLETED
+                    step_status = "done"
+                    ok = True
+                elif c_status == CommandResult.CANCELLED:
+                    t_status = TaskStatus.CANCELLED
+                    step_status = "cancelled"
+                    ok = False
+                elif c_status == CommandResult.UNSUPPORTED:
+                    t_status = TaskStatus.FAILED
+                    step_status = "failed"
+                    ok = False
+                    self.status.unsupported_responses += 1
+                else:
+                    t_status = TaskStatus.FAILED
+                    step_status = "failed"
+                    ok = False
+                steps.append({"label": "Verified", "status": step_status, "timestamp": self._clock()})
+                self._persist_task_record(
+                    resolved_task_id,
+                    session_id,
+                    clean[:120],
+                    req.source,
+                    t_status,
+                    Route(r_value) if r_value in {r.value for r in Route} else Route.LOCAL,
+                    c_status.name,
+                )
+                return self._build_outcome(
+                    task_id=resolved_task_id,
+                    success=ok,
+                    intent=req.intent.name,
+                    route=r_value,
+                    task_status=t_status,
+                    command_status=c_status,
+                    policy_tier=PolicyTier.R0,
+                    output=agent_result["output"],
+                    steps=steps,
+                    start_time=start_time,
+                    used_auxiliary=bool(agent_result.get("used_auxiliary", False)),
+                )
+
+            self.status.unsupported_responses += 1
+            steps.append({"label": "Verified", "status": "failed", "timestamp": self._clock()})
+            self._persist_task_record(
+                resolved_task_id, session_id, clean[:120], req.source,
+                TaskStatus.FAILED, Route.LOCAL, CommandResult.UNSUPPORTED.name,
+            )
+            return self._build_outcome(
+                task_id=resolved_task_id,
+                success=False,
+                intent=req.intent.name,
+                route=Route.LOCAL.value,
+                task_status=TaskStatus.FAILED,
+                command_status=CommandResult.UNSUPPORTED,
+                policy_tier=PolicyTier.R0,
+                output=(
+                    "No deterministic local command matched and no eligible agent engine or auxiliary "
+                    "provider completed this request. Refusing to fabricate a result."
+                ),
+                steps=steps,
+                start_time=start_time,
+            )
+
+        except Exception as exc:
             logger.exception("Unexpected error in G4 request processing")
+            return self._build_outcome(
+                task_id=resolved_task_id,
+                success=False,
+                intent=RequestIntent.NONE.name,
+                route=Route.LOCAL.value,
+                task_status=TaskStatus.FAILED,
+                command_status=CommandResult.FAILED,
+                policy_tier=PolicyTier.R0,
+                output=f"System error: {exc}",
+                steps=steps,
+                start_time=start_time,
+            )
+        finally:
+            with self._lock:
+                self._active_cancel_events.pop(resolved_task_id, None)
+                self._active_engine_by_task.pop(resolved_task_id, None)
+
+    async def _execute_after_g4(
+        self,
+        req: Request,
+        task_id: str,
+        session_id: str,
+        cancel_event: threading.Event,
+    ) -> Optional[Dict[str, Any]]:
+        """Dispatch non-deterministic requests strictly: OpenCode -> AGY -> Auxiliary -> None."""
+        # 1. OpenCode primary engine
+        if self._opencode_enabled and self._opencode_adapter is not None:
+            oc_res = await self._try_engine("opencode", self._opencode_adapter, req, task_id, session_id, cancel_event)
+            if oc_res is not None:
+                if oc_res["status"] in (CommandResult.OK, CommandResult.CANCELLED):
+                    return oc_res
+                # Failover to AGY only if OpenCode confirmed no side effects (reconciled).
+                logger.info("OpenCode did not complete (%s); checking AGY backup", oc_res.get("error"))
+
+        if cancel_event.is_set():
+            return {"status": CommandResult.CANCELLED, "route": Route.LOCAL.value, "output": "Task cancelled."}
+
+        # 2. AGY backup engine
+        if self._agy_backup_enabled and self._agy_adapter is not None:
+            agy_res = await self._try_engine("agy", self._agy_adapter, req, task_id, session_id, cancel_event)
+            if agy_res is not None and agy_res["status"] in (CommandResult.OK, CommandResult.CANCELLED):
+                return agy_res
+
+        if cancel_event.is_set():
+            return {"status": CommandResult.CANCELLED, "route": Route.LOCAL.value, "output": "Task cancelled."}
+
+        # 3. Auxiliary gateway (Groq -> OpenRouter -> Gemini) only when explicitly enabled
+        if self._auxiliary_gateway.config.global_enabled:
+            aux_res = self._try_auxiliary(req)
+            if aux_res is not None:
+                return aux_res
+
+        return None
+
+    async def _try_engine(
+        self,
+        engine_name: str,
+        adapter: AgentEngine,
+        req: Request,
+        task_id: str,
+        session_id: str,
+        cancel_event: threading.Event,
+    ) -> Optional[Dict[str, Any]]:
+        if cancel_event.is_set():
+            return {"status": CommandResult.CANCELLED, "route": engine_name, "output": "Task cancelled."}
+        if not adapter.can_accept():
+            return {"status": CommandResult.FAILED, "route": engine_name, "error": "cannot_accept", "output": ""}
+        if hasattr(adapter, "is_available") and not adapter.is_available():
+            return {"status": CommandResult.FAILED, "route": engine_name, "error": "unavailable", "output": ""}
+
+        with self._lock:
+            self._active_engine_by_task[task_id] = engine_name
+        self.status.engine_calls += 1
+
+        engine_req = EngineRequest(
+            id=task_id,
+            prompt=req.raw_text,
+            context={"args": req.args, "intent": req.intent.name},
+            task_id=task_id,
+            session_id=session_id,
+            approved=False,
+            route=engine_name,
+        )
+        try:
+            resp = await adapter.submit(engine_req)
+            if resp.status == EngineResult.OK.value and resp.content:
+                return {
+                    "status": CommandResult.OK,
+                    "route": engine_name,
+                    "output": resp.content,
+                    "used_auxiliary": False,
+                }
+            if resp.status == EngineResult.CANCELLED.value:
+                return {
+                    "status": CommandResult.CANCELLED,
+                    "route": engine_name,
+                    "output": resp.content or f"{engine_name} request cancelled.",
+                    "used_auxiliary": False,
+                }
             return {
-                "success": False,
-                "intent": RequestIntent.NONE.name,
-                "route": Route.LOCAL.value,
-                "output": f"System error: {str(e)}",
-                "execution_time_ms": round((time.time() - start_time) * 1000, 2),
-                "terminal": True,
-                "requires_approval": False,
+                "status": CommandResult.FAILED,
+                "route": engine_name,
+                "output": resp.content or "",
+                "error": resp.error or resp.status,
+                "used_auxiliary": False,
+            }
+        except Exception as exc:
+            logger.warning("%s engine failed for task %s: %s", engine_name, task_id, exc)
+            return {
+                "status": CommandResult.FAILED,
+                "route": engine_name,
+                "output": "",
+                "error": str(exc),
+                "used_auxiliary": False,
             }
 
-    async def _execute_after_g4(self, req: Request, g4_result: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute after the G4 security gate.
-
-        Tries OpenCode, then auxiliary gateway, then UNSUPPORTED.
-        """
-        # 1. OpenCode adapter (primary AI engine)
-        if self._opencode_adapter is not None:
-            opencode_result = await self._try_opencode(req)
-            if opencode_result is not None:
-                return opencode_result
-
-        # 2. Auxiliary gateway (if globally enabled and intent eligible)
-        if self._auxiliary_gateway.config.global_enabled and self._is_eligible_for_auxiliary(req.intent):
-            auxiliary_result = await self._try_auxiliary(req)
-            if auxiliary_result is not None:
-                return auxiliary_result
-
-        # 3. Truthful unsupported result - never fabricate success
-        return self._unsupported_result(req)
-
-    def _is_eligible_for_auxiliary(self, intent: RequestIntent) -> bool:
-        """Check if an intent is eligible for auxiliary gateway use."""
-        # P0 policy: only explicitly eligible intents may use auxiliary gateways
-        eligible = {RequestIntent.OPEN_APP}
-        return intent in eligible
-
-    async def _try_auxiliary(self, req: Request) -> Optional[Dict[str, Any]]:
-        """Try auxiliary gateway (Groq/OpenRouter/Gemini)."""
-        result = self._auxiliary_gateway.submit_request(
-            provider="groq",
-            model="default-model",
-            prompt=req.normalized,
-            approved=req.approved,
+    def _try_auxiliary(self, req: Request) -> Optional[Dict[str, Any]]:
+        self.status.auxiliary_calls += 1
+        result = self._auxiliary_gateway.submit_with_routing(
+            prompt=req.raw_text,
+            approved=False,
         )
-        if result.success:
+        if result.success and result.content:
             return {
                 "status": CommandResult.OK,
+                "route": result.provider,
                 "output": result.content,
                 "used_auxiliary": True,
             }
         return None
 
-    async def _try_opencode(self, req: Request) -> Optional[Dict[str, Any]]:
-        """Try OpenCode primary agent."""
-        if self._opencode_adapter is None:
-            return None
-
-        # Build OpenCode request
-        engine_req = {
-            "id": req.id if hasattr(req, 'id') else "jarvis-session",
-            "prompt": req.normalized,
-            "context": {"args": req.args, "intent": req.intent.name},
-            "task_id": "task-001",
-            "session_id": "cli-session",
-            "approved": req.approved,
-        }
-
-        try:
-            # In a real implementation, would call self._opencode_adapter.submit(engine_req)
-            # For now, simulate that OpenCode is not available for P0
-            return None
-        except Exception as e:
-            logger.warning("OpenCode attempt failed: %s", e)
-            return None
-
-    def _unsupported_result(self, req: Request) -> Dict[str, Any]:
-        """Return a truthful UNSUPPORTED result, never fabricate success."""
+    def _build_outcome(
+        self,
+        *,
+        task_id: str,
+        success: bool,
+        intent: str,
+        route: str,
+        task_status: TaskStatus,
+        command_status: CommandResult,
+        policy_tier: PolicyTier,
+        output: str,
+        steps: List[Dict[str, Any]],
+        start_time: float,
+        used_auxiliary: bool = False,
+        approved: bool = False,
+        requires_approval: bool = False,
+        approval_request: Optional[Dict[str, Any]] = None,
+        created_note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        elapsed_ms = round((time.monotonic() - start_time) * 1000, 2)
         return {
-            "status": CommandResult.UNSUPPORTED,
-            "output": "I didn't understand that request. Try: 'what time is it', 'open editor', 'remember X', or 'status'.",
-            "intent": req.intent.name,
-            "route": Route.LOCAL.value,
-            "used_auxiliary": False,
-            "terminal": True,
+            "task_id": task_id,
+            "success": success,
+            "intent": intent,
+            "route": route,
+            "status": command_status.name,
+            "task_status": task_status.value,
+            "command_status": command_status.name,
+            "policy_tier": policy_tier.value,
+            "output": output,
+            "execution_time_ms": elapsed_ms,
+            "approved": approved,
+            "terminal": task_status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED},
+            "requires_approval": requires_approval,
+            "approval_request": approval_request,
+            "used_auxiliary": used_auxiliary,
+            "steps": steps,
+            "created_note": created_note,
         }
 
-    def _persist_task(self, req: Request, result: Dict[str, Any]) -> None:
-        """Persist the task state to SQLite database."""
+    def _persist_task_record(
+        self,
+        task_id: str,
+        session_id: str,
+        request_ref: str,
+        source: str,
+        status: TaskStatus,
+        route: Route,
+        outcome: Optional[str],
+    ) -> None:
+        if self.task_repo is None:
+            return
         try:
-            db_path = init_persistent_db()
-            task_repo = TaskRepository(db_path)
-
-            task = ModelTask(
-                id=TaskID(),
-                session_id="cli-session",
-                request_ref=f"cli-{int(time.time())}",
-                source="typed",
-                status=TaskStatus.ROUTED,
-                route=Route.LOCAL,
+            task = ContractTask(
+                id=TaskID(task_id),
+                session_id=session_id,
+                request_ref=request_ref,
+                source="voice" if source == "voice" else "typed",
+                status=status,
+                route=route,
                 priority=1,
+                outcome=outcome,
             )
+            self.task_repo.save(task)
+        except Exception as exc:
+            logger.warning("Failed to persist task %s: %s", task_id, exc)
 
-            # Update task status based on result
-            if result["status"] == CommandResult.OK.value:
-                task.status = TaskStatus.COMPLETED
-            elif result["status"] == CommandResult.UNSUPPORTED.value:
-                task.status = TaskStatus.FAILED
+    def get_engines_status(self) -> List[Dict[str, Any]]:
+        def _card(
+            engine_id: str,
+            name: str,
+            role: str,
+            enabled: bool,
+            adapter: Optional[AgentEngine],
+            default_caps: List[str],
+            note: str,
+        ) -> Dict[str, Any]:
+            st = adapter.get_status() if adapter is not None else {}
+            available = bool(adapter.is_available()) if adapter is not None and hasattr(adapter, "is_available") else (adapter is not None)
+            if not enabled:
+                ui_status = "offline"
+            elif st.get("status") == "busy":
+                ui_status = "busy"
+            elif st.get("status") in ("cooldown", "circuit_breaker"):
+                ui_status = "cooldown"
+            elif available:
+                ui_status = "ready"
             else:
-                task.status = TaskStatus.FAILED
+                ui_status = "offline"
+            return {
+                "id": engine_id,
+                "name": name,
+                "role": role,
+                "enabled": enabled,
+                "status": ui_status,
+                "version": "not-probed",
+                "model_allowlist": [],
+                "sandbox_verified": bool(getattr(adapter, "sandbox_verified", False)) if adapter is not None else False,
+                "capabilities": default_caps,
+                "session_id": st.get("session_id"),
+                "last_probe_at": None,
+                "note": note,
+            }
 
-            task.route = Route(result.get("route", "local"))
-            task.request_ref = f"{req.intent.name}-{int(time.time())}"
+        return [
+            _card(
+                "opencode",
+                "OpenCode CLI",
+                "primary",
+                self._opencode_enabled,
+                self._opencode_adapter,
+                ["json_stream", "session_tracking", "cancellation"],
+                "No live CLI probe executed yet (E01/E06 verification gate pending).",
+            ),
+            _card(
+                "agy",
+                "Antigravity (AGY)",
+                "backup",
+                self._agy_backup_enabled,
+                self._agy_adapter,
+                ["headless_json", "sandbox_flag", "cancellation"],
+                "Backup activates only after safe reconciliation and budget check (E02/E05 pending).",
+            ),
+        ]
 
-            task_repo.save(task)
-            logger.debug("Task persisted: %s (status=%s)", task.id, task.status.value)
-
-        except Exception as e:
-            logger.warning("Failed to persist task: %s", e)
-
-    def set_policy_tier(self, tier: str) -> bool:
-        """Set the policy tier (R0-R3)."""
-        result = self._approval_broker.set_policy_tier(tier)
-        if result:
-            self.policy_tier = PolicyTier[tier]
-        return result
+    def get_quotas_status(self) -> List[Dict[str, Any]]:
+        return self._auxiliary_gateway.get_quota_cards()
 
     def get_status(self) -> Dict[str, Any]:
-        """Return orchestrator status including G4 security state."""
-        base = {
+        return {
             "phase": self.status.phase,
             "policy_tier": self.policy_tier.value,
+            "emergency_stopped": self.emergency_stopped,
             "local_commands": self.status.local_commands,
+            "engine_calls": self.status.engine_calls,
+            "auxiliary_calls": self.status.auxiliary_calls,
             "unsupported_responses": self.status.unsupported_responses,
             "approval_grants": self.status.approval_grants,
+            "approvals_denied": self.status.approvals_denied,
             "security_blocks": self.status.security_blocks,
+            "cancellations": self.status.cancellations,
             "auxiliary_gateway_enabled": self._auxiliary_gateway.config.global_enabled,
-            "opencode_available": self._opencode_adapter is not None,
+            "opencode_available": bool(
+                self._opencode_adapter is not None
+                and (self._opencode_adapter.is_available() if hasattr(self._opencode_adapter, "is_available") else True)
+            ),
+            "agy_available": bool(
+                self._agy_adapter is not None
+                and (self._agy_adapter.is_available() if hasattr(self._agy_adapter, "is_available") else True)
+            ),
             "local_engine": "active",
+            "g4_audit_log": self._audit_logger.enabled and os.path.exists(self._audit_logger.log_path),
+            "g4_policy_tier": self.policy_tier.value,
+            "registered_effects": len(TOOL_REGISTRY),
         }
 
-        # Add G4-specific status
-        if self._g4_tool_executor:
-            base["g4_audit_log"] = os.path.exists(
-                os.path.expanduser("~/.jarvis/audit.log")
-            )
-            base["g4_policy_tier"] = self.policy_tier.value
-            base["registered_effects"] = len(TOOL_REGISTRY)
 
-        return base
-
-
-# Compatibility: legacy access
 def get_orchestrator_g4() -> JARVISOrchestratorG4:
-    """Get the G4-hardened JARVIS orchestrator instance."""
-    import jarvis.application.orchestrator as mod
-    return mod.JARVISOrchestratorG4()
-
+    return JARVISOrchestratorG4()

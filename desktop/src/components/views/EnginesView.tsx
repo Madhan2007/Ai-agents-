@@ -1,8 +1,10 @@
-import { Cpu, ShieldCheck, ShieldOff } from 'lucide-react';
+import { ShieldCheck, ShieldOff } from 'lucide-react';
 import { useJarvis } from '../../context/JarvisContext';
 import { formatDateTime } from '../../utils/format';
 import { LoadingSkeleton } from '../layout/EmptyState';
 import { StatusBadge } from '../layout/StatusBadge';
+import { AgentRelay } from '../ui/AgentRelay';
+import { SpotlightCard } from '../ui/SpotlightCard';
 
 export function EnginesView() {
   const { snapshot, loading, updateSettings, busyAction } = useJarvis();
@@ -12,16 +14,21 @@ export function EnginesView() {
   const engines = snapshot?.engines ?? [];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-9 py-2">
       <div>
-        <h2 className="text-lg font-semibold text-ink">OpenCode & AGY engine status</h2>
-        <p className="text-xs text-ink-secondary">
+        <h2 className="text-2xl font-semibold tracking-tight text-ink">OpenCode & AGY engine status</h2>
+        <p className="mt-1 max-w-[68ch] text-sm text-ink-secondary">
           OpenCode is the primary agent engine; AGY is the backup only after safe reconciliation and budget check.
-          Sessions are isolated per engine and never cross-resumed.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <AgentRelay
+        engines={engines}
+        quotas={snapshot?.quotas ?? []}
+        tasks={snapshot?.tasks ?? []}
+      />
+
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         {engines.map((engine) => {
           const statusTone =
             engine.status === 'ready'
@@ -32,19 +39,15 @@ export function EnginesView() {
                   ? 'accent'
                   : 'neutral';
           return (
-            <section
+            <SpotlightCard
               key={engine.id}
-              className="flex flex-col rounded-[var(--radius-panel)] border border-line bg-surface p-5"
+              tone={statusTone === 'ok' ? 'ok' : statusTone === 'warn' ? 'warn' : 'accent'}
+              className="flex flex-col p-6"
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-[var(--radius-control)] border border-line-strong bg-raised text-accent">
-                    <Cpu className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <div>
-                    <h3 className="text-base font-semibold text-ink">{engine.name}</h3>
-                    <p className="text-xs text-ink-muted capitalize">{engine.role} agent engine</p>
-                  </div>
+                <div>
+                  <h3 className="text-base font-semibold text-ink">{engine.name}</h3>
+                  <p className="text-xs capitalize text-ink-muted">{engine.role} agent engine</p>
                 </div>
                 <StatusBadge
                   tone={statusTone}
@@ -55,7 +58,7 @@ export function EnginesView() {
 
               <p className="mt-3 text-xs leading-relaxed text-ink-secondary">{engine.note}</p>
 
-              <dl className="mt-4 space-y-2 border-t border-line pt-3 text-xs">
+              <dl className="mt-5 space-y-2 text-xs">
                 <div className="flex justify-between gap-2">
                   <dt className="text-ink-muted">Version</dt>
                   <dd className="font-mono text-ink">{engine.version}</dd>
@@ -82,22 +85,11 @@ export function EnginesView() {
                 </div>
                 <div className="flex justify-between gap-2">
                   <dt className="text-ink-muted">Last check</dt>
-                  <dd className="font-mono text-ink">{formatDateTime(engine.last_probe_at)}</dd>
+                  <dd className="font-mono tabular-nums text-ink">{formatDateTime(engine.last_probe_at)}</dd>
                 </div>
               </dl>
 
-              <div className="mt-4 flex flex-wrap gap-1.5">
-                {engine.capabilities.map((cap) => (
-                  <span
-                    key={cap}
-                    className="rounded-md border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
-                  >
-                    {cap}
-                  </span>
-                ))}
-              </div>
-
-              <div className="mt-5 flex items-center justify-between border-t border-line pt-3">
+              <div className="mt-5 flex items-center justify-between pt-2">
                 <span className="text-xs text-ink-secondary">
                   {engine.enabled ? 'Eligible when healthy' : 'Disabled by owner'}
                 </span>
@@ -112,25 +104,15 @@ export function EnginesView() {
                     )
                   }
                   aria-pressed={engine.enabled}
-                  className="rounded-[var(--radius-control)] border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent/50 disabled:opacity-50"
+                  className="rounded-full bg-elevated px-4 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-raised disabled:opacity-50"
                 >
                   {engine.enabled ? 'Disable' : 'Enable'}
                 </button>
               </div>
-            </section>
+            </SpotlightCard>
           );
         })}
       </div>
-
-      {/* Explicit routing rule summary */}
-      <section className="rounded-[var(--radius-panel)] border border-line bg-surface p-4 text-xs text-ink-secondary">
-        <h3 className="font-semibold text-ink">Routing discipline</h3>
-        <p className="mt-1 leading-relaxed">
-          Deterministic local commands bypass all engines. Eligible agent tasks call OpenCode once (no same-provider retry).
-          AGY activates only on eligible primary failure after receipts are reconciled and backup budget permits.
-          Auxiliary APIs (Groq, OpenRouter, Gemini) remain a separate path and never cascade into agent engines.
-        </p>
-      </section>
     </div>
   );
 }
